@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+artifacts/
+tmp/
+*.tmp
+.pytest_cache/
+.coverage
+.env
+.env.*
+feed_credentials.json
+notification_settings.json
+*.pem
+*.key

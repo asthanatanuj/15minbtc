@@ -1,0 +1,16 @@
+#btc15-review-box {
+  position: fixed !important; z-index: 2147483647 !important; left: 20px !important;
+  bottom: 20px !important; width: 360px !important; max-width: 90vw !important;
+  box-sizing: border-box !important; padding: 20px !important; border-radius: 14px !important;
+  background: #132332 !important; color: #f1f5f9 !important; border: 1px solid #527483 !important;
+  box-shadow: 0 12px 50px #0006 !important; font: 14px/1.5 system-ui,sans-serif !important;
+}
+#btc15-review-box p { margin: 12px 0 !important; color: #e2e8f0 !important; }
+#btc15-review-box strong { color: #74e8c0 !important; font-size: 16px !important; }
+#btc15-review-box button {
+  border: 1px solid #64748b !important; border-radius: 6px !important; padding: 8px 12px !important;
+  background: #213849 !important; color: #fff !important; margin: 8px 8px 0 0 !important;
+  font: inherit !important; cursor: pointer !important;
+}
+#btc15-review-box button:disabled { opacity: .45 !important; cursor: default !important; }
+.btc15-side-target { outline: 3px solid #22c79a !important; outline-offset: 4px !important; }

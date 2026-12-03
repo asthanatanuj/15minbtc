@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "BTC15 Review Helper",
+  "version": "0.4.0",
+  "description": "Shows signed local BTC15 drafts on matching Robinhood prediction pages. Never submits an order.",
+  "content_scripts": [{
+    "matches": ["https://robinhood.com/us/en/prediction-markets/crypto/events/*"],
+    "js": ["trusted-key.js", "logic.js", "handoff.js"],
+    "css": ["styles.css"],
+    "run_at": "document_idle"
+  }]
+}
