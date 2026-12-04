@@ -1,7 +1,12 @@
+from datetime import datetime, timezone
 import unittest
 
 from btc15.bucko_backtest import build_10s_bars_from_ticks
-from btc15.bucko_chart import compute_bucko_chart_state
+from btc15.bucko_chart import (
+    compute_bucko_chart_state,
+    compute_contract_analytics,
+    utc_session_info,
+)
 
 
 def _buckets_from_ticks(ticks):
@@ -114,6 +119,106 @@ class BuckoChartTests(unittest.TestCase):
         sorted_sz = sorted(state["supply_zones"], key=lambda z: z["low"])
         for a, b in zip(sorted_sz, sorted_sz[1:]):
             self.assertLess(a["high"], b["low"])
+
+    def test_5s_timeframe_and_wick_rejection_zones(self):
+        base = 1796000000
+        ticks = []
+        for i in range(195):
+            t = base + i * 5 + 1.0
+            if i == 190:
+                # Pivot candle: open=60010, close=60012 (body=2), high=60024 (wick=12 >= 2x body!)
+                ticks.append((t, 60010.0, 0.1, "buy"))
+                ticks.append((t + 1.0, 60024.0, 0.1, "sell"))
+                ticks.append((t + 2.0, 60012.0, 0.1, "sell"))
+            else:
+                ticks.append((t, 60000.0 + (i % 3), 0.1, "buy"))
+        state = compute_bucko_chart_state(_buckets_from_ticks(ticks), tf_seconds=5)
+        self.assertEqual(state["tf_seconds"], 5)
+        self.assertEqual(state["bars"][1]["ts"] - state["bars"][0]["ts"], 5)
+        rej = [z for z in state["supply_zones"] if z["level"] == 60024.0]
+        self.assertEqual(len(rej), 1)
+        self.assertTrue(rej[0]["rejection"])
+        self.assertEqual(rej[0]["tag"], "SR")
+
+    def test_fresh_zone_blocks_ab_signal_into_c(self):
+        base = 1796000000
+        ticks = []
+        for i in range(99):
+            t = base + i * 10 + 2.0
+            px = 60000.0 + i * 0.4
+            sz = 0.05
+            if i == 72:
+                px = 60075.0  # fresh solid (t=0) overhead supply at 60075
+            elif i == 73:
+                px = 60030.0
+            elif i == 80:
+                px = 60050.0  # lower supply at 60050
+            elif i == 81:
+                px = 60025.0
+            elif i == 84:
+                px = 60048.0  # weakens 60050
+            elif i == 85:
+                px = 60025.0
+            elif i == 96:
+                px = 60062.0  # breaks 60050 with strong buy flow, but faces fresh 60075 ($13 above)
+                sz = 0.8
+            elif i == 97:
+                px = 60068.0  # continuation (stays >$5 below 60075 so 60075 remains t=0)
+                sz = 0.2
+            ticks.append((t, px, sz, "buy"))
+        buckets = _buckets_from_ticks(ticks)
+        # Hidden when show_c_signals=False; visible & marked fresh_zone_blocked when True
+        state_no_c = compute_bucko_chart_state(buckets, tf_seconds=10, show_c_signals=False)
+        self.assertEqual([s for s in state_no_c["signals"] if s["grade"] in ("A", "B")], [])
+        state_c = compute_bucko_chart_state(buckets, tf_seconds=10, show_c_signals=True)
+        self.assertTrue(len(state_c["signals"]) >= 1)
+        last_sig = state_c["signals"][-1]
+        self.assertEqual(last_sig["grade"], "C")
+        self.assertTrue(last_sig["fresh_zone_blocked"])
+
+    def test_contract_analytics_theta_fair_value_price_cap_and_guide(self):
+        closes = [60000.0 + (i % 2) * 10.0 - 5.0 for i in range(20)]
+        a = compute_contract_analytics(
+            spot=60060.0,
+            spot_source="BRTI",
+            strike=60000.0,
+            remaining_s=180.0,  # 3m < 6m left
+            range_60s=25.0,     # |gap|=60 > 1.5*25=37.5 -> HIGH THETA / STRETCH
+            recent_closes=closes,
+            tf_seconds=10,
+            lean_side="YES",
+            yes_ask=0.88,
+            no_ask=0.14,
+        )
+        self.assertEqual(a["gap"], 60.0)
+        self.assertEqual(a["dollars_per_min"], 20.0)
+        self.assertTrue(a["high_theta_stretch"])
+        self.assertEqual(a["theta_severity"], "yellow")
+        self.assertIn("fair_yes_c", a)
+        self.assertGreater(a["fair_yes_c"], 50)
+        self.assertTrue(a["yes_expensive"])
+        self.assertFalse(a["no_expensive"])
+        self.assertEqual(a["guide_ask_c"], 88)
+        self.assertEqual(a["guide_tp10_c"], 98)
+        self.assertEqual(a["guide_tp15_c"], 99)  # capped at 99c
+
+    def test_utc_session_and_preopen_warnings(self):
+        t_asia_warn = datetime(2026, 12, 3, 7, 50, tzinfo=timezone.utc).timestamp()
+        s1 = utc_session_info(t_asia_warn)
+        self.assertEqual(s1["session"], "Asia")
+        self.assertEqual(s1["open_warning"], "London Open in 10m")
+
+        t_lon_warn = datetime(2026, 12, 3, 13, 20, tzinfo=timezone.utc).timestamp()
+        s2 = utc_session_info(t_lon_warn)
+        self.assertEqual(s2["session"], "London")
+        self.assertEqual(s2["open_warning"], "NY Open in 10m")
+
+        t_overlap = datetime(2026, 12, 3, 14, 0, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(utc_session_info(t_overlap)["session"], "Overlap")
+        self.assertIsNone(utc_session_info(t_overlap)["open_warning"])
+
+        t_ny = datetime(2026, 12, 3, 18, 0, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(utc_session_info(t_ny)["session"], "NY")
 
 
 if __name__ == "__main__":

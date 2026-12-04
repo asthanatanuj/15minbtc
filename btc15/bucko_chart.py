@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_right
-from datetime import datetime
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -24,9 +24,151 @@ import time
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
-from .bucko_backtest import _rollup_5s_buckets, open_ro_sqlite
+import numpy as np
+from scipy.special import ndtr
+
+from .bucko_backtest import _causal_brti_integral, _rollup_5s_buckets, open_ro_sqlite
+from .settlement_research import average_moments
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def utc_session_info(now_ts: float | None = None) -> dict:
+    """Return current UTC trading session and 15m pre-open warning for London/NY."""
+    ts = time.time() if now_ts is None else float(now_ts)
+    dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+    m = dt.hour * 60 + dt.minute
+    if 480 <= m < 810:
+        session = "London"
+    elif 810 <= m < 990:
+        session = "Overlap"
+    elif 990 <= m < 1320:
+        session = "NY"
+    else:
+        session = "Asia"
+
+    open_warning = None
+    if 465 <= m < 480:
+        open_warning = f"London Open in {480 - m}m"
+    elif 795 <= m < 810:
+        open_warning = f"NY Open in {810 - m}m"
+
+    return {
+        "session": session,
+        "utc_time": dt.strftime("%H:%M UTC"),
+        "open_warning": open_warning,
+    }
+
+
+def _build_5s_bars_with_flow(sorted_5s: list[int], buckets_5s: dict[int, list]) -> list[dict]:
+    """Build 5s OHLCV bars with exact rolling 15s/30s/60s buy/sell dollar flow."""
+    bars = []
+    for b5 in sorted_5s:
+        o, h, l, c, buy_u, sell_u, cnt = buckets_5s[b5]
+        end_ts = b5 + 5
+        bar = {
+            "ts": b5,
+            "close_ts": end_ts,
+            "open": o,
+            "high": h,
+            "low": l,
+            "close": c,
+            "buy_usd": buy_u,
+            "sell_usd": sell_u,
+            "trades": cnt,
+        }
+        for win in (15, 30, 60):
+            b_sum = 0.0
+            s_sum = 0.0
+            for t5 in range(end_ts - win, end_ts, 5):
+                bkt = buckets_5s.get(t5)
+                if bkt is not None:
+                    b_sum += bkt[4]
+                    s_sum += bkt[5]
+            bar[f"buy_{win}s"] = b_sum
+            bar[f"sell_{win}s"] = s_sum
+        bars.append(bar)
+    return bars
+
+
+def compute_contract_analytics(
+    *,
+    spot: float,
+    spot_source: str,
+    strike: float | None,
+    remaining_s: float | None,
+    range_60s: float,
+    recent_closes: list[float],
+    tf_seconds: int,
+    lean_side: str,
+    yes_ask: float | None = None,
+    no_ask: float | None = None,
+    observed_integral: float | None = None,
+) -> dict:
+    """Compute Distance-to-Strike, Theta Stretch, average_moments Fair Value, and Limit Exit Guide."""
+    out: dict = {
+        "spot": round(spot, 2),
+        "spot_source": spot_source,
+        "yes_expensive": yes_ask is not None and yes_ask > 0.80,
+        "no_expensive": no_ask is not None and no_ask > 0.80,
+    }
+    if strike is None or strike <= 0:
+        return out
+
+    gap = spot - strike
+    out["gap"] = round(gap, 2)
+
+    if remaining_s is not None and remaining_s > 0:
+        mins_left = remaining_s / 60.0
+        out["dollars_per_min"] = round(abs(gap) / mins_left, 2)
+        stretch = (remaining_s < 360.0) and (abs(gap) > 1.5 * max(range_60s, 1e-6))
+        out["high_theta_stretch"] = stretch
+        out["theta_severity"] = (
+            "red"
+            if stretch and (remaining_s < 180.0 or abs(gap) > 2.5 * max(range_60s, 1e-6))
+            else ("yellow" if stretch else "ok")
+        )
+
+        # Short-term realized volatility per sqrt(second) from recent bars
+        log_rets = [
+            math.log(recent_closes[k] / recent_closes[k - 1])
+            for k in range(1, len(recent_closes))
+            if recent_closes[k - 1] > 0 and recent_closes[k] > 0
+        ]
+        if len(log_rets) >= 4:
+            ret_std = max(float(np.std(log_rets)), 1e-6)
+            sigma_sec = spot * (ret_std / math.sqrt(tf_seconds))
+            if remaining_s >= 60.0 or observed_integral is not None:
+                mean, var = average_moments(
+                    spot, sigma_sec, remaining_s, observed_integral=observed_integral
+                )
+                if var > 0:
+                    p_yes = float(np.clip(ndtr((mean - strike) / math.sqrt(var)), 0.001, 0.999))
+                    fair_yes_c = int(round(p_yes * 100))
+                    fair_no_c = 100 - fair_yes_c
+                    out["fair_yes_c"] = fair_yes_c
+                    out["fair_no_c"] = fair_no_c
+                    if yes_ask is not None:
+                        out["yes_ask_c"] = int(round(yes_ask * 100))
+                        out["yes_edge_c"] = fair_yes_c - out["yes_ask_c"]
+                    if no_ask is not None:
+                        out["no_ask_c"] = int(round(no_ask * 100))
+                        out["no_edge_c"] = fair_no_c - out["no_ask_c"]
+
+    # Read-only Limit Exit Guide for active lean side
+    guide_side = lean_side if lean_side in ("YES", "NO") else (
+        "YES" if out.get("fair_yes_c", 50) >= 50 else "NO"
+    )
+    guide_ask = yes_ask if guide_side == "YES" else no_ask
+    if guide_ask is not None and 0.0 < guide_ask < 1.0:
+        ask_c = int(round(guide_ask * 100))
+        out["guide_side"] = guide_side
+        out["guide_ask_c"] = ask_c
+        out["guide_tp10_c"] = min(99, ask_c + 10)
+        out["guide_tp15_c"] = min(99, ask_c + 15)
+        out["guide_expensive"] = guide_ask > 0.80
+
+    return out
 
 
 def _upsert_zone(
@@ -52,6 +194,8 @@ def _upsert_zone(
                 z["last_touched_ts"] = new_zone["last_touched_ts"]
                 z["touches"] = 0
                 z["weakened"] = False
+                z["rejection"] = new_zone["rejection"]
+                z["tag"] = new_zone["tag"]
             elif kind == "demand" and new_zone["level"] < z["level"]:
                 z["id"] = new_zone["id"]
                 z["level"] = new_zone["level"]
@@ -62,6 +206,8 @@ def _upsert_zone(
                 z["last_touched_ts"] = new_zone["last_touched_ts"]
                 z["touches"] = 0
                 z["weakened"] = False
+                z["rejection"] = new_zone["rejection"]
+                z["tag"] = new_zone["tag"]
             return zones
     zones.append(new_zone)
     return zones
@@ -75,14 +221,22 @@ def compute_bucko_chart_state(
     show_c_signals: bool = False,
     require_bias_alignment: bool = False,
     market_context: dict | None = None,
+    now_ts: float | None = None,
 ) -> dict:
     """Compute causal candles, supply/demand zones, FVGs, Oracle telemetry & A/B/C signals."""
-    if tf_seconds not in (10, 15):
-        raise ValueError("tf_seconds must be 10 or 15")
+    if tf_seconds not in (5, 10, 15):
+        raise ValueError("tf_seconds must be 5, 10, or 15")
 
     sorted_5s = sorted(buckets_5s)
     bars_10s, bars_15s = _rollup_5s_buckets(sorted_5s, buckets_5s)
-    bars = bars_10s if tf_seconds == 10 else bars_15s
+    if tf_seconds == 5:
+        bars = _build_5s_bars_with_flow(sorted_5s, buckets_5s)
+    elif tf_seconds == 10:
+        bars = bars_10s
+    else:
+        bars = bars_15s
+
+    sess = utc_session_info(now_ts)
     if not bars:
         return {
             "tf_seconds": tf_seconds,
@@ -93,6 +247,7 @@ def compute_bucko_chart_state(
             "signals": [],
             "oracle": {"status": "waiting_for_trades"},
             "market": market_context or {},
+            "session": sess,
         }
 
     # Build 15s lookup for 4-timeframe alignment (15s, 1m, 3m, 15m)
@@ -139,14 +294,19 @@ def compute_bucko_chart_state(
         min_gap = max(12.0, 0.30 * local_range)
 
         # 1. Causal 3-bar swing pivot confirmed at bar i close (pivot is i-1)
+        piv_body = abs(prev["close"] - prev["open"])
         if prev["high"] > prev2["high"] and prev["high"] > b["high"]:
             body_top = max(prev["open"], prev["close"])
+            upper_wick = prev["high"] - body_top
+            is_rej = upper_wick > 0.0 and upper_wick >= 2.0 * piv_body
             band_low = max(prev["high"] - max_band, min(body_top, prev["high"] - 2.0))
             supply_zones = _upsert_zone(
                 supply_zones,
                 {
                     "id": f"S-{prev['ts']}",
                     "kind": "supply",
+                    "tag": "SR" if is_rej else "S",
+                    "rejection": is_rej,
                     "level": prev["high"],
                     "low": min(band_low, prev["high"]),
                     "high": prev["high"],
@@ -163,12 +323,16 @@ def compute_bucko_chart_state(
 
         if prev["low"] < prev2["low"] and prev["low"] < b["low"]:
             body_bot = min(prev["open"], prev["close"])
+            lower_wick = body_bot - prev["low"]
+            is_rej = lower_wick > 0.0 and lower_wick >= 2.0 * piv_body
             band_high = min(prev["low"] + max_band, max(body_bot, prev["low"] + 2.0))
             demand_zones = _upsert_zone(
                 demand_zones,
                 {
                     "id": f"D-{prev['ts']}",
                     "kind": "demand",
+                    "tag": "DR" if is_rej else "D",
+                    "rejection": is_rej,
                     "level": prev["low"],
                     "low": prev["low"],
                     "high": max(band_high, prev["low"]),
@@ -339,6 +503,20 @@ def compute_bucko_chart_state(
             lean = "MIXED / WAIT"
 
         if i == len(bars) - 1:
+            fresh_up_near = any(
+                (not z["weakened"]) and 0.0 < (z["level"] - b["close"]) <= 15.0
+                for z in supply_zones
+            )
+            fresh_dn_near = any(
+                (not z["weakened"]) and 0.0 < (b["close"] - z["level"]) <= 15.0
+                for z in demand_zones
+            )
+            into_fresh = (
+                (lean == "BULLISH" and fresh_up_near)
+                or (lean == "BEARISH" and fresh_dn_near)
+                or (mtf_sum >= 2 and fresh_up_near)
+                or (mtf_sum <= -2 and fresh_dn_near)
+            )
             latest_oracle = {
                 "price": b["close"],
                 "bar_ts": b["ts"],
@@ -366,6 +544,7 @@ def compute_bucko_chart_state(
                 },
                 "room_up": round(room_up, 2) if room_up is not None else None,
                 "room_down": round(room_down, 2) if room_down is not None else None,
+                "into_fresh_zone": into_fresh,
                 "lean": lean,
             }
 
@@ -436,7 +615,25 @@ def compute_bucko_chart_state(
             else:
                 grade = "C"
 
+            # Fresh-Zone Block: downgrade A/B to C if within $15 of fresh solid (t=0) opposing zone
+            fresh_zone_blocked = False
+            if grade in ("A", "B"):
+                if is_yes and any(
+                    (not z["weakened"]) and 0.0 < (z["level"] - b["close"]) <= 15.0
+                    for z in supply_zones
+                ):
+                    grade = "C"
+                    fresh_zone_blocked = True
+                elif (not is_yes) and any(
+                    (not z["weakened"]) and 0.0 < (b["close"] - z["level"]) <= 15.0
+                    for z in demand_zones
+                ):
+                    grade = "C"
+                    fresh_zone_blocked = True
+
             if grade == "C" and not show_c_signals:
+                if fresh_zone_blocked and latest_oracle:
+                    latest_oracle["recent_fresh_block"] = True
                 continue
 
             signals.append(
@@ -451,6 +648,7 @@ def compute_bucko_chart_state(
                     "mtf_sum": mtf_sum,
                     "weakened": weakened_hit,
                     "continuation": cont_ok,
+                    "fresh_zone_blocked": fresh_zone_blocked,
                     "buy_30s": round(buy_30s, 0),
                     "sell_30s": round(sell_30s, 0),
                 }
@@ -460,6 +658,31 @@ def compute_bucko_chart_state(
     visible_bars = bars[-max_bars:]
     min_vis_ts = visible_bars[0]["ts"]
     visible_signals = [s for s in signals if s["ts"] >= min_vis_ts]
+    if latest_oracle and any(s.get("fresh_zone_blocked") for s in visible_signals[-5:]):
+        latest_oracle["recent_fresh_block"] = True
+
+    ctx = dict(market_context or {})
+    if latest_oracle:
+        ref_spot = float(ctx["brti"]) if ctx.get("brti") is not None else float(latest_oracle["price"])
+        ref_src = "BRTI" if ctx.get("brti") is not None else "Spot fallback"
+        lean_str = latest_oracle.get("lean", "")
+        lean_side = "YES" if lean_str == "BULLISH" else ("NO" if lean_str == "BEARISH" else "")
+        recent_closes = [x["close"] for x in bars[-max(12, step_15m) :]]
+        analytics = compute_contract_analytics(
+            spot=ref_spot,
+            spot_source=ref_src,
+            strike=float(ctx["strike"]) if ctx.get("strike") is not None else None,
+            remaining_s=float(ctx["remaining_s"]) if ctx.get("remaining_s") is not None else None,
+            range_60s=float(latest_oracle["chop"]["range_60s"]),
+            recent_closes=recent_closes,
+            tf_seconds=tf_seconds,
+            lean_side=lean_side,
+            yes_ask=ctx.get("yes_ask"),
+            no_ask=ctx.get("no_ask"),
+            observed_integral=ctx.get("observed_integral"),
+        )
+    else:
+        analytics = {}
 
     return {
         "tf_seconds": tf_seconds,
@@ -469,7 +692,9 @@ def compute_bucko_chart_state(
         "fvgs": bull_fvgs + bear_fvgs,
         "signals": visible_signals[-40:],
         "oracle": latest_oracle,
-        "market": market_context or {},
+        "market": ctx,
+        "analytics": analytics,
+        "session": sess,
     }
 
 
@@ -572,6 +797,33 @@ class LiveTradeFeed:
 
     def _market_context(self) -> dict:
         ctx: dict = {}
+        now = time.time()
+
+        # Check live shadow status.json first for real-time Kalshi strike & order book
+        shadow_path = self.root / "data" / "reports" / "late_window_shadow" / "status.json"
+        if shadow_path.exists():
+            try:
+                st = json.loads(shadow_path.read_text(encoding="utf-8"))
+                st_ts = float(st.get("updated_at") or 0.0)
+                age_s = max(0.0, now - st_ts)
+                for lt in st.get("live_targets", []):
+                    if lt.get("venue") == "kalshi_direct" and lt.get("remaining_s") is not None:
+                        adj_rem = float(lt["remaining_s"]) - age_s
+                        if adj_rem > 0 and age_s <= 30.0:
+                            ctx["ticker"] = lt.get("ticker")
+                            ctx["strike"] = lt.get("strike")
+                            ctx["remaining_s"] = round(adj_rem, 1)
+                            ctx["close_time"] = now + adj_rem
+                            ctx["shadow_updated_at"] = st_ts
+                            if lt.get("ask") is not None and lt.get("side") in ("YES", "NO"):
+                                if lt["side"] == "YES":
+                                    ctx["yes_ask"] = float(lt["ask"])
+                                else:
+                                    ctx["no_ask"] = float(lt["ask"])
+                        break
+            except Exception:
+                pass
+
         r_conn = open_ro_sqlite(self.root / "data" / "research.sqlite3")
         if r_conn is not None:
             try:
@@ -583,25 +835,23 @@ class LiveTradeFeed:
                     p = json.loads(br["payload"])
                     ctx["brti"] = float(p["value"])
                     ctx["brti_at"] = float(br["event_at"])
+                if ctx.get("close_time") and 0.0 < float(ctx.get("remaining_s", 999)) < 60.0:
+                    start_w = float(ctx["close_time"]) - 60.0
+                    brows = r_conn.execute(
+                        "SELECT event_at, available_at, json_extract(payload, '$.value') "
+                        "FROM samples WHERE source='brti' AND event_at>=? AND event_at<=? "
+                        "ORDER BY event_at ASC, available_at ASC",
+                        (start_w - 2.0, now),
+                    ).fetchall()
+                    if brows:
+                        arr = np.asarray(brows, dtype=float)
+                        integ = _causal_brti_integral(arr[:, 0], arr[:, 1], arr[:, 2], start_w, now)
+                        if integ is not None:
+                            ctx["observed_integral"] = float(integ)
             except Exception:
                 pass
             finally:
                 r_conn.close()
-
-        # Check live shadow status.json first for real-time Kalshi strike & order book
-        shadow_path = self.root / "data" / "reports" / "late_window_shadow" / "status.json"
-        if shadow_path.exists():
-            try:
-                st = json.loads(shadow_path.read_text(encoding="utf-8"))
-                for lt in st.get("live_targets", []):
-                    if lt.get("venue") == "kalshi_direct":
-                        ctx["ticker"] = lt.get("ticker")
-                        ctx["strike"] = lt.get("strike")
-                        ctx["remaining_s"] = lt.get("remaining_s")
-                        ctx["shadow_updated_at"] = st.get("updated_at")
-                        break
-            except Exception:
-                pass
 
         l_conn = open_ro_sqlite(self.root / "data" / "lead.sqlite3")
         if l_conn is not None:
@@ -610,12 +860,13 @@ class LiveTradeFeed:
                     "SELECT * FROM quotes ORDER BY received_at DESC LIMIT 1"
                 ).fetchone()
                 if q:
-                    ctx.setdefault("ticker", q["ticker"])
-                    ctx["quote_at"] = float(q["quote_at"])
-                    ctx["yes_bid"] = float(q["yes_bid"]) if q["yes_bid"] is not None else None
-                    ctx["yes_ask"] = float(q["yes_ask"]) if q["yes_ask"] is not None else None
-                    ctx["no_bid"] = float(q["no_bid"]) if q["no_bid"] is not None else None
-                    ctx["no_ask"] = float(q["no_ask"]) if q["no_ask"] is not None else None
+                    if ctx.get("ticker") is None or ctx.get("ticker") == q["ticker"]:
+                        ctx.setdefault("ticker", q["ticker"])
+                        ctx["quote_at"] = float(q["quote_at"])
+                        ctx["yes_bid"] = float(q["yes_bid"]) if q["yes_bid"] is not None else None
+                        ctx["yes_ask"] = float(q["yes_ask"]) if q["yes_ask"] is not None else ctx.get("yes_ask")
+                        ctx["no_bid"] = float(q["no_bid"]) if q["no_bid"] is not None else None
+                        ctx["no_ask"] = float(q["no_ask"]) if q["no_ask"] is not None else ctx.get("no_ask")
             except Exception:
                 pass
             finally:
@@ -633,7 +884,7 @@ class LiveTradeFeed:
                         ctx.setdefault("ticker", d.get("ticker"))
                         ctx["strike"] = d.get("target")
                         if d.get("close_time"):
-                            ctx["remaining_s"] = round(float(d["close_time"]) - time.time(), 1)
+                            ctx["remaining_s"] = round(float(d["close_time"]) - now, 1)
                 except Exception:
                     pass
                 finally:
@@ -695,8 +946,14 @@ CHART_HTML = """<!doctype html>
 </head>
 <body>
 <header>
-  <div><span class="title">BTC15 Bucko-Style Live Terminal</span> &nbsp;<span id="hdr-price" style="font-weight:700">--</span></div>
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <span class="title">BTC15 Bucko-Style Live Terminal</span>
+    <span id="hdr-price" style="font-weight:700">--</span>
+    <span id="hdr-session" class="pill pill-ok">--</span>
+    <span id="hdr-session-warn" class="pill pill-warn" style="display:none"></span>
+  </div>
   <div class="controls">
+    <button id="btn-5s" onclick="setTf(5)">5s</button>
     <button id="btn-10s" class="active" onclick="setTf(10)">10s</button>
     <button id="btn-15s" onclick="setTf(15)">15s</button>
     <label class="toggle"><input type="checkbox" id="chk-fvg" checked onchange="draw()"> FVGs</label>
@@ -706,7 +963,7 @@ CHART_HTML = """<!doctype html>
   </div>
 </header>
 <div class="warn">
-  <b>Manual Research Chart Only (Never Places Orders):</b> Shows automated 10s/15s Supply (red) &amp; Demand (green) zones (dashed = weakened by touches), FVGs, 4-TF alignment, dollar flow &amp; chop gate. Historical automated Bucko scalping tested net negative (STOP); use strictly as a visual aid.
+  <b>Manual Research Chart Only (Never Places Orders):</b> Automated 5s/10s/15s Supply (red) &amp; Demand (green) zones (dashed = weakened, <b>SR/DR</b> = wick rejection &ge;2x body), FVGs, 4-TF alignment, dollar flow &amp; chop gate. Historical automated Bucko scalping tested net negative (STOP); visual aid only.
 </div>
 <div class="layout">
   <div class="chart-wrap">
@@ -719,9 +976,13 @@ CHART_HTML = """<!doctype html>
       <div class="kv"><span>Ticker</span><b id="mkt-ticker">--</b></div>
       <div class="kv"><span>Strike</span><b id="mkt-strike" style="color:var(--gold)">--</b></div>
       <div class="kv"><span>Live BRTI</span><b id="mkt-brti">--</b></div>
-      <div class="kv"><span>Remaining</span><b id="mkt-rem">--</b></div>
+      <div class="kv"><span>Gap (<span id="mkt-gap-src">--</span>)</span><b id="mkt-gap">--</b></div>
+      <div class="kv"><span>Remaining / Needed</span><b id="mkt-theta">--</b></div>
+      <div id="mkt-theta-warn" style="margin:3px 0;display:none"></div>
       <div class="kv"><span>YES Bid / Ask</span><b id="mkt-yes">--</b></div>
       <div class="kv"><span>NO Bid / Ask</span><b id="mkt-no">--</b></div>
+      <div class="kv"><span>Fair vs Ask</span><b id="mkt-fair">--</b></div>
+      <div class="kv"><span>Limit Exit Guide</span><b id="mkt-guide">--</b></div>
     </div>
     <div class="card">
       <h3>4-Timeframe Alignment</h3>
@@ -738,6 +999,7 @@ CHART_HTML = """<!doctype html>
       <div class="kv"><span>3m Efficiency (floor 0.15)</span><b id="chop-eff">--</b></div>
       <div class="kv"><span>Chop Status</span><b id="chop-status">--</b></div>
       <div class="kv"><span>Room Up / Down</span><b id="zone-room">--</b></div>
+      <div id="fresh-zone-note" style="margin-top:5px;display:none"></div>
     </div>
     <div class="card">
       <h3>Recent Signals (11-Confluence A/B/C)</h3>
@@ -758,6 +1020,7 @@ const ctx = canvas.getContext('2d');
 
 function setTf(sec) {
   tf = sec;
+  document.getElementById('btn-5s').classList.toggle('active', sec === 5);
   document.getElementById('btn-10s').classList.toggle('active', sec === 10);
   document.getElementById('btn-15s').classList.toggle('active', sec === 15);
   panOffset = 0;
@@ -840,9 +1103,9 @@ function draw() {
     }
   }
 
-  // Automated Supply & Demand Zones (origin-anchored, solid -> dashed when weakened)
+  // Automated Supply & Demand Zones (origin-anchored, solid -> dashed when weakened, SR/DR for wick rejections)
   const tsIndex = new Map(vis.map((b, idx) => [b.ts, idx]));
-  const drawZones = (zones, fillCol, strokeCol, prefix) => {
+  const drawZones = (zones, baseFill, baseStroke, rejFill, rejStroke, baseTag) => {
     const sorted = (zones || []).slice().sort((a, b) => b.level - a.level);
     let lastLblY = -999;
     for (const z of sorted) {
@@ -854,12 +1117,15 @@ function draw() {
         if (originIdx !== undefined) xStart = Math.max(padL, xOf(originIdx) - xStep * 0.4);
       }
       const zw = Math.max(8, (W - padR) - xStart);
+      const fillCol = z.rejection ? rejFill : baseFill;
+      const strokeCol = z.rejection ? rejStroke : baseStroke;
       ctx.fillStyle = fillCol;
       ctx.fillRect(xStart, y1, zw, Math.max(3, y2 - y1));
       ctx.save();
       ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = z.weakened ? 1.4 : 1.8;
-      if (z.weakened) ctx.setLineDash([5, 4]);
+      ctx.lineWidth = z.weakened ? 1.4 : (z.rejection ? 2.2 : 1.8);
+      if (z.weakened) ctx.setLineDash(z.rejection ? [8, 3, 2, 3] : [5, 4]);
+      else if (z.rejection) ctx.setLineDash([10, 2]);
       ctx.beginPath();
       ctx.moveTo(xStart, y1); ctx.lineTo(W - padR, y1);
       ctx.moveTo(xStart, y2); ctx.lineTo(W - padR, y2);
@@ -868,14 +1134,15 @@ function draw() {
       const lblY = Math.max(padT + 12, y1 - 3);
       if (Math.abs(lblY - lastLblY) >= 13) {
         ctx.fillStyle = strokeCol;
-        const lbl = `${prefix} $${z.level.toFixed(1)}${z.touches ? ' · Weak(' + z.touches + 'x)' : ''}`;
+        const tag = z.tag || (z.rejection ? baseTag + 'R' : baseTag);
+        const lbl = `${tag} [t=${z.touches || 0}] $${z.level.toFixed(1)}`;
         ctx.fillText(lbl, xStart + 6, lblY);
         lastLblY = lblY;
       }
     }
   };
-  drawZones(state.supply_zones, 'rgba(239,83,80,0.13)', '#ff6b6b', 'SUPPLY');
-  drawZones(state.demand_zones, 'rgba(38,166,154,0.13)', '#4be3c1', 'DEMAND');
+  drawZones(state.supply_zones, 'rgba(239,83,80,0.13)', '#ff6b6b', 'rgba(255,64,129,0.20)', '#ff4081', 'S');
+  drawZones(state.demand_zones, 'rgba(38,166,154,0.13)', '#4be3c1', 'rgba(0,230,180,0.20)', '#00e6b4', 'D');
 
   // Strike line
   if (strike && strike >= lo && strike <= hi) {
@@ -931,14 +1198,70 @@ function draw() {
 
 function updatePanels() {
   if (!state || !state.oracle || !state.oracle.tf) return;
-  const o = state.oracle, m = state.market || {};
+  const o = state.oracle, m = state.market || {}, a = state.analytics || {}, sess = state.session || {};
   document.getElementById('hdr-price').textContent = '$' + o.price.toFixed(2);
+  const sessEl = document.getElementById('hdr-session');
+  sessEl.textContent = `${sess.session || '--'} (${sess.utc_time || '--'})`;
+  sessEl.className = 'pill ' + (sess.session === 'Overlap' ? 'pill-ok' : 'pill-warn');
+  const warnEl = document.getElementById('hdr-session-warn');
+  if (sess.open_warning) {
+    warnEl.textContent = sess.open_warning;
+    warnEl.style.display = 'inline-block';
+  } else {
+    warnEl.style.display = 'none';
+  }
+
   document.getElementById('mkt-ticker').textContent = m.ticker || '--';
   document.getElementById('mkt-strike').textContent = m.strike ? '$' + Number(m.strike).toFixed(2) : '--';
-  document.getElementById('mkt-brti').textContent = m.brti ? '$' + Number(m.brti).toFixed(2) : '--';
-  document.getElementById('mkt-rem').textContent = m.remaining_s !== undefined ? Math.max(0, Math.round(m.remaining_s)) + 's' : '--';
-  document.getElementById('mkt-yes').textContent = m.yes_ask != null ? `${(m.yes_bid*100).toFixed(0)}¢ / ${(m.yes_ask*100).toFixed(0)}¢` : '--';
-  document.getElementById('mkt-no').textContent = m.no_ask != null ? `${(m.no_bid*100).toFixed(0)}¢ / ${(m.no_ask*100).toFixed(0)}¢` : '--';
+  document.getElementById('mkt-brti').textContent = m.brti ? '$' + Number(m.brti).toFixed(2) : '-- (fallback)';
+
+  const gapEl = document.getElementById('mkt-gap');
+  document.getElementById('mkt-gap-src').textContent = a.spot_source || '--';
+  if (a.gap !== undefined && a.gap !== null) {
+    gapEl.textContent = `${a.gap >= 0 ? '+$' : '-$'}${Math.abs(a.gap).toFixed(1)}`;
+    gapEl.className = a.gap >= 0 ? 'up' : 'dn';
+  } else {
+    gapEl.textContent = '--';
+    gapEl.className = '';
+  }
+
+  const remS = m.remaining_s !== undefined ? Math.max(0, Math.round(m.remaining_s)) : null;
+  const dpm = a.dollars_per_min !== undefined ? `$${a.dollars_per_min.toFixed(1)}/m` : '--';
+  document.getElementById('mkt-theta').textContent = remS !== null ? `${remS}s (${dpm})` : '--';
+  const tw = document.getElementById('mkt-theta-warn');
+  if (a.high_theta_stretch) {
+    tw.innerHTML = `<span class="pill ${a.theta_severity === 'red' ? 'pill-bad' : 'pill-warn'}">HIGH THETA / STRETCH (&gt;1.5x 60s range)</span>`;
+    tw.style.display = 'block';
+  } else {
+    tw.style.display = 'none';
+  }
+
+  const yesExp = a.yes_expensive ? ' <span class="pill pill-bad">EXPENSIVE (&gt;80c)</span>' : '';
+  const noExp = a.no_expensive ? ' <span class="pill pill-bad">EXPENSIVE (&gt;80c)</span>' : '';
+  document.getElementById('mkt-yes').innerHTML = (m.yes_ask != null ? `${(m.yes_bid*100).toFixed(0)}c / ${(m.yes_ask*100).toFixed(0)}c` : '--') + yesExp;
+  document.getElementById('mkt-no').innerHTML = (m.no_ask != null ? `${(m.no_bid*100).toFixed(0)}c / ${(m.no_ask*100).toFixed(0)}c` : '--') + noExp;
+
+  const fairEl = document.getElementById('mkt-fair');
+  if (a.fair_yes_c !== undefined) {
+    const showSide = a.guide_side || (a.fair_yes_c >= 50 ? 'YES' : 'NO');
+    const fairC = showSide === 'YES' ? a.fair_yes_c : a.fair_no_c;
+    const askC = showSide === 'YES' ? a.yes_ask_c : a.no_ask_c;
+    const edgeC = showSide === 'YES' ? a.yes_edge_c : a.no_edge_c;
+    if (askC !== undefined) {
+      fairEl.innerHTML = `${showSide} Fair ${fairC}c vs Ask ${askC}c (<span class="${edgeC >= 0 ? 'up' : 'dn'}">${edgeC >= 0 ? '+' : ''}${edgeC}c</span>)`;
+    } else {
+      fairEl.textContent = `YES ${a.fair_yes_c}c / NO ${a.fair_no_c}c`;
+    }
+  } else {
+    fairEl.textContent = '--';
+  }
+
+  const guideEl = document.getElementById('mkt-guide');
+  if (a.guide_ask_c !== undefined) {
+    guideEl.textContent = `${a.guide_side} +10c: ${a.guide_tp10_c}c | +15c: ${a.guide_tp15_c}c`;
+  } else {
+    guideEl.textContent = '--';
+  }
 
   const tfHtml = ['15s','1m','3m','15m'].map(k => {
     const t = o.tf[k]; const cls = t.dir > 0 ? 'up' : 'dn';
@@ -969,10 +1292,19 @@ function updatePanels() {
   document.getElementById('zone-room').textContent =
     `${o.room_up != null ? '+$' + o.room_up.toFixed(0) : 'open'} / ${o.room_down != null ? '-$' + o.room_down.toFixed(0) : 'open'}`;
 
+  const fzEl = document.getElementById('fresh-zone-note');
+  if (o.into_fresh_zone || o.recent_fresh_block) {
+    fzEl.innerHTML = `<span class="pill pill-warn">INTO FRESH ZONE (&le;$15 to t=0 zone; A/B downgraded to C)</span>`;
+    fzEl.style.display = 'block';
+  } else {
+    fzEl.style.display = 'none';
+  }
+
   const sigs = (state.signals || []).slice().reverse().slice(0, 8);
-  document.getElementById('sig-list').innerHTML = sigs.length ? sigs.map(s =>
-    `<div class="sig-row"><span><b>${s.grade}</b> <span class="${s.side==='YES'?'up':'dn'}">${s.side}</span> (${s.setup})</span><span>${s.score}/11 · ${fmtTime(s.ts)}</span></div>`
-  ).join('') : 'No A/B signals in recent window.';
+  document.getElementById('sig-list').innerHTML = sigs.length ? sigs.map(s => {
+    const fzTag = s.fresh_zone_blocked ? ' <span class="pill pill-warn">INTO FRESH ZONE</span>' : '';
+    return `<div class="sig-row"><span><b>${s.grade}</b> <span class="${s.side==='YES'?'up':'dn'}">${s.side}</span> (${s.setup})${fzTag}</span><span>${s.score}/11 · ${fmtTime(s.ts)}</span></div>`;
+  }).join('') : 'No A/B signals in recent window.';
 }
 
 async function poll() {
@@ -1006,7 +1338,8 @@ def make_handler(feed: LiveTradeFeed):
                 return
             if parsed.path == "/api/state":
                 qs = parse_qs(parsed.query)
-                tf = 15 if qs.get("tf", ["10"])[0] == "15" else 10
+                raw_tf = qs.get("tf", ["10"])[0]
+                tf = 5 if raw_tf == "5" else (15 if raw_tf == "15" else 10)
                 bias = qs.get("bias", ["0"])[0] == "1"
                 show_c = qs.get("show_c", ["0"])[0] == "1"
                 payload = json.dumps(
