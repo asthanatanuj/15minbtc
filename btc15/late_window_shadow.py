@@ -463,7 +463,14 @@ def render_shadow_report(
     }
     out_dir = root / "data" / "reports" / "late_window_shadow"
     out_dir.mkdir(parents=True, exist_ok=True)
-    write_json(out_dir / "status.json", payload)
+    for attempt in range(5):
+        try:
+            write_json(out_dir / "status.json", payload)
+            break
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05)
 
     tz = ZoneInfo("America/Los_Angeles")
     local = datetime.fromtimestamp(now, tz).strftime("%b %d %I:%M:%S %p PST")
@@ -563,7 +570,14 @@ def render_shadow_report(
         "<table><tr><th>Time</th><th>Venue</th><th>Contract</th><th>Rem</th><th>Side</th><th>P(YES)</th><th>Ask</th><th>Ask Size</th><th>Net Edge</th><th>Screen</th></tr>"
         f"{snaps_html or '<tr><td colspan=10>Waiting for next [30, 90]s window...</td></tr>'}</table></html>"
     )
-    (out_dir / "live.html").write_text(html, encoding="utf-8")
+    for attempt in range(5):
+        try:
+            (out_dir / "live.html").write_text(html, encoding="utf-8")
+            break
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05)
     return payload
 
 
