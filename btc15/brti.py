@@ -114,10 +114,10 @@ class BrtiRecorder(threading.Thread):
                 try:
                     client = BrtiClient.configured(self.root)
                     if client is None:
-                        store.status("brti", time.time(), "not_configured", "Needs local Kalshi API credentials and CF entitlement; see FEED_SETUP.md")
+                        store.try_status("brti", time.time(), "not_configured", "Needs local Kalshi API credentials and CF entitlement; see FEED_SETUP.md")
                         self.stop.wait(30)
                         continue
-                    connection = websocket.create_connection(WS, header=client.headers("/trade-api/ws/v2"), timeout=8)
+                    connection = websocket.create_connection(WS, header=client.headers("/trade-api/ws/v2"), timeout=15)
                     connection.send(json.dumps({"id": 1, "cmd": "subscribe",
                         "params": {"channels": ["cfbenchmarks_value"], "index_ids": ["BRTI"]}}))
                     while not self.stop.is_set():
@@ -130,14 +130,17 @@ class BrtiRecorder(threading.Thread):
                             at, payload = item
                             with store.db:
                                 store.sample("brti", str(message.get("seq")) + ":" + str(at), at, now, payload)
-                            store.status("brti", now, "collecting", "Actual entitled BRTI feed; official outcomes remain the labels")
+                            store.try_status("brti", now, "collecting", "Actual entitled BRTI feed; official outcomes remain the labels")
                 except Exception as exc:
                     # Never print signatures, key IDs, credentials, or raw auth responses.
-                    store.status("brti", time.time(), "unavailable", type(exc).__name__ + ": check local credentials, entitlement, and connection")
-                    self.stop.wait(30)
+                    store.try_status("brti", time.time(), "unavailable", type(exc).__name__ + ": check local credentials, entitlement, and connection")
+                    self.stop.wait(10)
                 finally:
                     if connection:
-                        connection.close()
+                        try:
+                            connection.close()
+                        except Exception:
+                            pass
                     if client:
                         client.session.close()
         finally:

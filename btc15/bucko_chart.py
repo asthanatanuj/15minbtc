@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 import numpy as np
+import requests
 from scipy.special import ndtr
 
 from .bucko_backtest import _causal_brti_integral, _rollup_5s_buckets, open_ro_sqlite
@@ -662,18 +663,54 @@ def compute_bucko_chart_state(
         latest_oracle["recent_fresh_block"] = True
 
     ctx = dict(market_context or {})
+    now_ref = time.time() if now_ts is None else float(now_ts)
+    last_bar_close = float(bars[-1]["close_ts"])
+    bar_age_s = round(max(0.0, now_ref - last_bar_close), 1)
+    bars_stale = bar_age_s > 60.0
+    brti_age_s = ctx.get("brti_age_s")
+    has_fresh_brti = ctx.get("brti") is not None and not ctx.get("brti_stale")
+
     if latest_oracle:
-        ref_spot = float(ctx["brti"]) if ctx.get("brti") is not None else float(latest_oracle["price"])
-        ref_src = "BRTI" if ctx.get("brti") is not None else "Spot fallback"
-        lean_str = latest_oracle.get("lean", "")
+        latest_oracle["fresh_zone_blocked"] = any(
+            s.get("fresh_zone_blocked") for s in visible_signals[-5:]
+        )
+
+    bar_spot = float(latest_oracle["price"]) if latest_oracle else float(bars[-1]["close"])
+    if has_fresh_brti:
+        ref_spot = float(ctx["brti"])
+        ref_src = "BRTI"
+        spot_fresh = True
+    elif ctx.get("micro_spot") is not None:
+        ref_spot = float(ctx["micro_spot"])
+        ref_src = "Coinbase L2 fallback"
+        spot_fresh = True
+    else:
+        ref_spot = bar_spot
+        ref_src = "Spot fallback (stale)" if bars_stale else "Spot fallback"
+        spot_fresh = not bars_stale
+
+    # Do not compute live Kalshi Fair/Edge metrics from frozen spot/candles
+    if not spot_fresh and (ctx.get("brti_stale") or now_ts is not None):
+        analytics = {
+            "spot": round(ref_spot, 2),
+            "spot_source": ref_src,
+            "stale_spot": True,
+            "yes_expensive": ctx.get("yes_ask") is not None and float(ctx["yes_ask"]) > 0.80,
+            "no_expensive": ctx.get("no_ask") is not None and float(ctx["no_ask"]) > 0.80,
+        }
+    else:
+        lean_str = latest_oracle.get("lean", "") if latest_oracle else ""
         lean_side = "YES" if lean_str == "BULLISH" else ("NO" if lean_str == "BEARISH" else "")
         recent_closes = [x["close"] for x in bars[-max(12, step_15m) :]]
+        win60 = bars[-max(1, 60 // tf_seconds) :]
+        fallback_range60 = max(x["high"] for x in win60) - min(x["low"] for x in win60)
+        range_60s_val = float(latest_oracle["chop"]["range_60s"]) if latest_oracle else float(fallback_range60)
         analytics = compute_contract_analytics(
             spot=ref_spot,
             spot_source=ref_src,
             strike=float(ctx["strike"]) if ctx.get("strike") is not None else None,
             remaining_s=float(ctx["remaining_s"]) if ctx.get("remaining_s") is not None else None,
-            range_60s=float(latest_oracle["chop"]["range_60s"]),
+            range_60s=range_60s_val,
             recent_closes=recent_closes,
             tf_seconds=tf_seconds,
             lean_side=lean_side,
@@ -681,8 +718,15 @@ def compute_bucko_chart_state(
             no_ask=ctx.get("no_ask"),
             observed_integral=ctx.get("observed_integral"),
         )
-    else:
-        analytics = {}
+
+    feed_health = {
+        "bar_age_s": bar_age_s,
+        "bars_stale": bool(ctx.get("brti_stale") is not None and bars_stale),
+        "brti_age_s": brti_age_s,
+        "brti_stale": bool(ctx.get("brti_stale", False)),
+        "candles_source": ctx.get("candles_source", "coinbase_db"),
+        "quote_source": ctx.get("quote_source", "none"),
+    }
 
     return {
         "tf_seconds": tf_seconds,
@@ -694,25 +738,36 @@ def compute_bucko_chart_state(
         "oracle": latest_oracle,
         "market": ctx,
         "analytics": analytics,
+        "feed_health": feed_health,
         "session": sess,
     }
 
 
 class LiveTradeFeed:
-    """Incremental read-only reader of Coinbase trades + BRTI + Kalshi context."""
+    """Incremental read-only reader of Coinbase trades + BRTI + Kalshi context (with REST trade fallback)."""
 
-    def __init__(self, root: Path = ROOT, *, lookback_rows: int = 350_000):
+    def __init__(self, root: Path = ROOT, *, lookback_rows: int = 350_000, paper_feed=None, enable_rest_fallback: bool = True):
         self.root = Path(root)
         self.lookback_rows = lookback_rows
+        self.paper_feed = paper_feed
+        self.enable_rest_fallback = enable_rest_fallback
         self.buckets_5s: dict[int, list] = {}
+        self.fallback_buckets_5s: dict[int, list] = {}
+        self._rest_seen_ids: set[int] = set()
+        self._last_rest_poll_mono: float = 0.0
+        self._candles_source: str = "coinbase_db"
+        self._session = requests.Session()
+        self._session.headers.update({"User-Agent": "BTC15-bucko-chart/1.0"})
         self.last_rowid: int = 0
+        self.newest_db_ts: float = 0.0
         self.lock = threading.Lock()
         self._last_poll_mono: float = 0.0
         self._load_initial()
 
-    def _ingest_rows(self, rows) -> None:
+    def _ingest_rows(self, rows, *, target_buckets: dict[int, list] | None = None, update_db_watermark: bool = True) -> None:
+        dest = self.buckets_5s if target_buckets is None else target_buckets
         for rowid, ts_raw, px_raw, sz_raw, side_raw in rows:
-            if rowid > self.last_rowid:
+            if update_db_watermark and rowid > self.last_rowid:
                 self.last_rowid = int(rowid)
             if ts_raw is None or px_raw is None or sz_raw is None:
                 continue
@@ -721,13 +776,15 @@ class LiveTradeFeed:
             sz = float(sz_raw)
             if px <= 0 or sz < 0 or not math.isfinite(ts) or not math.isfinite(px):
                 continue
+            if update_db_watermark and ts > self.newest_db_ts:
+                self.newest_db_ts = ts
             b5 = int(ts // 5) * 5
             notional = px * sz
             is_buy = side_raw == "buy"
             is_sell = side_raw == "sell"
-            bkt = self.buckets_5s.get(b5)
+            bkt = dest.get(b5)
             if bkt is None:
-                self.buckets_5s[b5] = [
+                dest[b5] = [
                     px,
                     px,
                     px,
@@ -749,13 +806,55 @@ class LiveTradeFeed:
                 bkt[6] += 1
 
     def _prune(self, keep_seconds: int = 10_800) -> None:
-        if not self.buckets_5s:
+        for store in (self.buckets_5s, self.fallback_buckets_5s):
+            if not store:
+                continue
+            newest = max(store)
+            cutoff = newest - keep_seconds
+            stale = [k for k in store if k < cutoff]
+            for k in stale:
+                del store[k]
+        if len(self._rest_seen_ids) > 20_000:
+            newest_ids = sorted(self._rest_seen_ids)[-5_000:]
+            self._rest_seen_ids = set(newest_ids)
+
+    def _poll_coinbase_rest_fallback(self, now: float) -> None:
+        """Fetch live public Coinbase Exchange trades in-memory if DB trade recording lags >15s."""
+        if not self.enable_rest_fallback:
             return
-        newest = max(self.buckets_5s)
-        cutoff = newest - keep_seconds
-        stale = [k for k in self.buckets_5s if k < cutoff]
-        for k in stale:
-            del self.buckets_5s[k]
+        now_m = time.monotonic()
+        if now_m - self._last_rest_poll_mono < 2.0:
+            return
+        self._last_rest_poll_mono = now_m
+        try:
+            resp = self._session.get(
+                "https://api.exchange.coinbase.com/products/BTC-USD/trades",
+                params={"limit": 500},
+                timeout=3.0,
+            )
+            if resp.status_code != 200:
+                return
+            items = resp.json()
+            if not isinstance(items, list):
+                return
+            new_rows = []
+            for it in reversed(items):
+                tid = int(it["trade_id"])
+                if tid in self._rest_seen_ids:
+                    continue
+                self._rest_seen_ids.add(tid)
+                at = datetime.fromisoformat(str(it["time"]).replace("Z", "+00:00")).timestamp()
+                if at <= self.newest_db_ts:
+                    continue
+                # Coinbase REST /trades side is maker side; taker aggressor is opposite.
+                taker = "buy" if it.get("side") == "sell" else "sell"
+                new_rows.append((0, at, float(it["price"]), float(it["size"]), taker))
+            if new_rows:
+                self._ingest_rows(new_rows, target_buckets=self.fallback_buckets_5s, update_db_watermark=False)
+                self._prune()
+                self._candles_source = "coinbase_rest_fallback"
+        except Exception:
+            pass
 
     def _load_initial(self) -> None:
         conn = open_ro_sqlite(self.root / "data" / "research.sqlite3", row_factory=False)
@@ -765,12 +864,15 @@ class LiveTradeFeed:
             mx_row = conn.execute("SELECT MAX(rowid) FROM trades").fetchone()
             mx = int(mx_row[0]) if mx_row and mx_row[0] is not None else 0
             start_id = max(0, mx - self.lookback_rows)
+            # Unary +venue forces INTEGER PRIMARY KEY (rowid>?) seek instead of scanning 25M rows via (venue, trade_id)
             rows = conn.execute(
                 "SELECT rowid, received_at, price, size, taker_side FROM trades "
-                "WHERE rowid > ? AND venue='coinbase' ORDER BY rowid ASC",
+                "WHERE rowid > ? AND +venue='coinbase' ORDER BY rowid ASC",
                 (start_id,),
             ).fetchall()
             self._ingest_rows(rows)
+            if mx > self.last_rowid:
+                self.last_rowid = mx
             self._prune()
         finally:
             conn.close()
@@ -781,27 +883,60 @@ class LiveTradeFeed:
             return
         self._last_poll_mono = now_m
         conn = open_ro_sqlite(self.root / "data" / "research.sqlite3", row_factory=False)
-        if conn is None:
-            return
-        try:
-            rows = conn.execute(
-                "SELECT rowid, received_at, price, size, taker_side FROM trades "
-                "WHERE rowid > ? AND venue='coinbase' ORDER BY rowid ASC",
-                (self.last_rowid,),
-            ).fetchall()
-            if rows:
-                self._ingest_rows(rows)
-                self._prune()
-        finally:
-            conn.close()
+        if conn is not None:
+            try:
+                rows = conn.execute(
+                    "SELECT rowid, received_at, price, size, taker_side FROM trades "
+                    "WHERE rowid > ? AND +venue='coinbase' ORDER BY rowid ASC",
+                    (self.last_rowid,),
+                ).fetchall()
+                if rows:
+                    self._ingest_rows(rows)
+                    self._prune()
+                    self._candles_source = "coinbase_db"
+            finally:
+                conn.close()
+        now = time.time()
+        if now - self.newest_db_ts > 15.0:
+            self._poll_coinbase_rest_fallback(now)
+        else:
+            self._candles_source = "coinbase_db"
+
+    def _merged_buckets(self) -> dict[int, list]:
+        if not self.fallback_buckets_5s:
+            return self.buckets_5s
+        db_b5_cut = int(self.newest_db_ts // 5) * 5 if self.newest_db_ts > 0 else -1
+        merged = dict(self.buckets_5s)
+        for b5, val in self.fallback_buckets_5s.items():
+            if b5 > db_b5_cut:
+                merged[b5] = val
+        return merged
 
     def _market_context(self) -> dict:
-        ctx: dict = {}
+        ctx: dict = {"candles_source": self._candles_source}
         now = time.time()
 
-        # Check live shadow status.json first for real-time Kalshi strike & order book
+        # 1. Check live KalshiFastBookFeed WebSocket (if wired from /paper desk)
+        if self.paper_feed is not None:
+            try:
+                pq = self.paper_feed.current_quote()
+                if pq and not pq.get("stale") and pq.get("strike") and pq.get("remaining_s", 0) > 0:
+                    ctx["ticker"] = pq.get("ticker")
+                    ctx["strike"] = float(pq["strike"])
+                    ctx["remaining_s"] = round(float(pq["remaining_s"]), 1)
+                    ctx["close_time"] = pq.get("close_time")
+                    ctx["quote_at"] = pq.get("updated_at")
+                    ctx["yes_bid"] = pq.get("yes_bid")
+                    ctx["yes_ask"] = pq.get("yes_ask")
+                    ctx["no_bid"] = pq.get("no_bid")
+                    ctx["no_ask"] = pq.get("no_ask")
+                    ctx["quote_source"] = pq.get("source") or "kalshi_ws"
+            except Exception:
+                pass
+
+        # 2. Check live shadow status.json if live WS wasn't populated
         shadow_path = self.root / "data" / "reports" / "late_window_shadow" / "status.json"
-        if shadow_path.exists():
+        if "ticker" not in ctx and shadow_path.exists():
             try:
                 st = json.loads(shadow_path.read_text(encoding="utf-8"))
                 st_ts = float(st.get("updated_at") or 0.0)
@@ -815,6 +950,7 @@ class LiveTradeFeed:
                             ctx["remaining_s"] = round(adj_rem, 1)
                             ctx["close_time"] = now + adj_rem
                             ctx["shadow_updated_at"] = st_ts
+                            ctx["quote_source"] = "late_window_shadow"
                             if lt.get("ask") is not None and lt.get("side") in ("YES", "NO"):
                                 if lt["side"] == "YES":
                                     ctx["yes_ask"] = float(lt["ask"])
@@ -833,9 +969,23 @@ class LiveTradeFeed:
                 ).fetchone()
                 if br:
                     p = json.loads(br["payload"])
-                    ctx["brti"] = float(p["value"])
-                    ctx["brti_at"] = float(br["event_at"])
-                if ctx.get("close_time") and 0.0 < float(ctx.get("remaining_s", 999)) < 60.0:
+                    br_at = float(br["event_at"])
+                    br_age = round(max(0.0, now - br_at), 1)
+                    ctx["brti_at"] = br_at
+                    ctx["brti_age_s"] = br_age
+                    ctx["brti_stale"] = br_age > 30.0
+                    if not ctx["brti_stale"]:
+                        ctx["brti"] = float(p["value"])
+                    else:
+                        ctx["brti_last"] = float(p["value"])
+                cm = r_conn.execute(
+                    "SELECT event_at, payload FROM samples WHERE source='coinbase_micro' "
+                    "AND event_at>=? ORDER BY event_at DESC LIMIT 1",
+                    (now - 30.0,),
+                ).fetchone()
+                if cm:
+                    ctx["micro_spot"] = float(json.loads(cm["payload"])["mid"])
+                if ctx.get("close_time") and 0.0 < float(ctx.get("remaining_s", 999)) < 60.0 and not ctx.get("brti_stale"):
                     start_w = float(ctx["close_time"]) - 60.0
                     brows = r_conn.execute(
                         "SELECT event_at, available_at, json_extract(payload, '$.value') "
@@ -859,9 +1009,10 @@ class LiveTradeFeed:
                 q = l_conn.execute(
                     "SELECT * FROM quotes ORDER BY received_at DESC LIMIT 1"
                 ).fetchone()
-                if q:
-                    if ctx.get("ticker") is None or ctx.get("ticker") == q["ticker"]:
-                        ctx.setdefault("ticker", q["ticker"])
+                if q and (ctx.get("ticker") is None or ctx.get("ticker") == q["ticker"]):
+                    ctx.setdefault("ticker", q["ticker"])
+                    ctx.setdefault("quote_source", "lead_db")
+                    if "yes_ask" not in ctx or ctx.get("yes_ask") is None:
                         ctx["quote_at"] = float(q["quote_at"])
                         ctx["yes_bid"] = float(q["yes_bid"]) if q["yes_bid"] is not None else None
                         ctx["yes_ask"] = float(q["yes_ask"]) if q["yes_ask"] is not None else ctx.get("yes_ask")
@@ -902,11 +1053,12 @@ class LiveTradeFeed:
             self.refresh()
             ctx = self._market_context()
             return compute_bucko_chart_state(
-                self.buckets_5s,
+                self._merged_buckets(),
                 tf_seconds=tf_seconds,
                 show_c_signals=show_c_signals,
                 require_bias_alignment=require_bias_alignment,
                 market_context=ctx,
+                now_ts=time.time(),
             )
 
 
@@ -962,9 +1114,10 @@ CHART_HTML = """<!doctype html>
     <button onclick="resetView()">Follow Live</button>
   </div>
 </header>
-<div class="warn">
+<div class="warn" id="top-warn">
   <b>Manual Research Chart Only (Never Places Orders):</b> Automated 5s/10s/15s Supply (red) &amp; Demand (green) zones (dashed = weakened, <b>SR/DR</b> = wick rejection &ge;2x body), FVGs, 4-TF alignment, dollar flow &amp; chop gate. Historical automated Bucko scalping tested net negative (STOP); visual aid only.
 </div>
+<div class="warn" id="stale-warn" style="display:none;background:#4a151b;color:#ffd2d2;font-weight:700"></div>
 <div class="layout">
   <div class="chart-wrap">
     <canvas id="chart"></canvas>
@@ -1197,9 +1350,21 @@ function draw() {
 }
 
 function updatePanels() {
-  if (!state || !state.oracle || !state.oracle.tf) return;
-  const o = state.oracle, m = state.market || {}, a = state.analytics || {}, sess = state.session || {};
-  document.getElementById('hdr-price').textContent = '$' + o.price.toFixed(2);
+  if (!state) return;
+  const o = state.oracle || {}, m = state.market || {}, a = state.analytics || {}, sess = state.session || {}, fh = state.feed_health || {};
+  const lastBar = (state.bars && state.bars.length) ? state.bars[state.bars.length - 1] : null;
+  const hdrPx = o.price !== undefined ? o.price : (lastBar ? lastBar.close : (m.brti || null));
+  document.getElementById('hdr-price').textContent = hdrPx != null ? ('$' + Number(hdrPx).toFixed(2)) : '--';
+  const swEl = document.getElementById('stale-warn');
+  const staleParts = [];
+  if (fh.bars_stale) staleParts.push(`CANDLES STALE (${Math.round(fh.bar_age_s || 0)}s old)`);
+  if (fh.brti_stale) staleParts.push(`BRTI STALE (${Math.round(fh.brti_age_s || 0)}s old)`);
+  if (staleParts.length) {
+    swEl.textContent = 'FEED STALE WARNING: ' + staleParts.join(' | ') + ' — Fair value/edge withheld until live ticks resume.';
+    swEl.style.display = 'block';
+  } else {
+    swEl.style.display = 'none';
+  }
   const sessEl = document.getElementById('hdr-session');
   sessEl.textContent = `${sess.session || '--'} (${sess.utc_time || '--'})`;
   sessEl.className = 'pill ' + (sess.session === 'Overlap' ? 'pill-ok' : 'pill-warn');
@@ -1213,7 +1378,14 @@ function updatePanels() {
 
   document.getElementById('mkt-ticker').textContent = m.ticker || '--';
   document.getElementById('mkt-strike').textContent = m.strike ? '$' + Number(m.strike).toFixed(2) : '--';
-  document.getElementById('mkt-brti').textContent = m.brti ? '$' + Number(m.brti).toFixed(2) : '-- (fallback)';
+  if (m.brti) {
+    const brAge = fh.brti_age_s != null ? ` (${Math.round(fh.brti_age_s)}s)` : '';
+    document.getElementById('mkt-brti').textContent = '$' + Number(m.brti).toFixed(2) + brAge;
+  } else if (m.brti_last) {
+    document.getElementById('mkt-brti').innerHTML = `<span class="dn">$${Number(m.brti_last).toFixed(2)} (STALE ${Math.round(fh.brti_age_s || 0)}s)</span>`;
+  } else {
+    document.getElementById('mkt-brti').textContent = '-- (fallback)';
+  }
 
   const gapEl = document.getElementById('mkt-gap');
   document.getElementById('mkt-gap-src').textContent = a.spot_source || '--';
@@ -1263,41 +1435,50 @@ function updatePanels() {
     guideEl.textContent = '--';
   }
 
-  const tfHtml = ['15s','1m','3m','15m'].map(k => {
-    const t = o.tf[k]; const cls = t.dir > 0 ? 'up' : 'dn';
-    return `<div class="tf-box"><div>${k}</div><div class="${cls}" style="font-weight:700">${t.dir > 0 ? '▲ UP' : '▼ DN'}</div><div style="font-size:11px;color:var(--muted)">${t.delta >= 0 ? '+' : ''}${t.delta.toFixed(0)}</div></div>`;
-  }).join('');
-  document.getElementById('tf-grid').innerHTML = tfHtml;
+  if (o && o.tf) {
+    const tfHtml = ['15s','1m','3m','15m'].map(k => {
+      const t = o.tf[k]; const cls = t.dir > 0 ? 'up' : 'dn';
+      return `<div class="tf-box"><div>${k}</div><div class="${cls}" style="font-weight:700">${t.dir > 0 ? '▲ UP' : '▼ DN'}</div><div style="font-size:11px;color:var(--muted)">${t.delta >= 0 ? '+' : ''}${t.delta.toFixed(0)}</div></div>`;
+    }).join('');
+    document.getElementById('tf-grid').innerHTML = tfHtml;
 
-  const leanEl = document.getElementById('lean-badge');
-  leanEl.textContent = o.lean;
-  leanEl.className = o.lean === 'BULLISH' ? 'pill pill-ok' : (o.lean === 'BEARISH' ? 'pill pill-bad' : 'pill pill-warn');
+    const leanEl = document.getElementById('lean-badge');
+    leanEl.textContent = o.lean;
+    leanEl.className = o.lean === 'BULLISH' ? 'pill pill-ok' : (o.lean === 'BEARISH' ? 'pill pill-bad' : 'pill pill-warn');
 
-  const f = o.flow;
-  const flowRow = (label, buy, sell) => {
-    const tot = buy + sell; const pct = tot > 0 ? (buy / tot) * 100 : 50;
-    return `<div style="margin-bottom:6px"><div class="kv"><span>${label}</span><span><b class="up">${fmtUsd(buy)}</b> / <b class="dn">${fmtUsd(sell)}</b></span></div><div class="bar-bg"><div class="bar-buy" style="width:${pct.toFixed(1)}%"></div></div></div>`;
-  };
-  document.getElementById('flow-panel').innerHTML =
-    flowRow('15s Flow', f.buy_15s, f.sell_15s) +
-    flowRow('30s Flow (floor $30k)', f.buy_30s, f.sell_30s) +
-    flowRow('60s Flow', f.buy_60s, f.sell_60s) +
-    `<div class="kv"><span>Volume Gate</span><span class="pill ${f.volume_ok ? 'pill-ok' : 'pill-warn'}">${f.volume_ok ? 'ACTIVE' : 'DEAD / LOW VOL'}</span></div>`;
+    const f = o.flow;
+    const flowRow = (label, buy, sell) => {
+      const tot = buy + sell; const pct = tot > 0 ? (buy / tot) * 100 : 50;
+      return `<div style="margin-bottom:6px"><div class="kv"><span>${label}</span><span><b class="up">${fmtUsd(buy)}</b> / <b class="dn">${fmtUsd(sell)}</b></span></div><div class="bar-bg"><div class="bar-buy" style="width:${pct.toFixed(1)}%"></div></div></div>`;
+    };
+    document.getElementById('flow-panel').innerHTML =
+      flowRow('15s Flow', f.buy_15s, f.sell_15s) +
+      flowRow('30s Flow (floor $30k)', f.buy_30s, f.sell_30s) +
+      flowRow('60s Flow', f.buy_60s, f.sell_60s) +
+      `<div class="kv"><span>Volume Gate</span><span class="pill ${f.volume_ok ? 'pill-ok' : 'pill-warn'}">${f.volume_ok ? 'ACTIVE' : 'DEAD / LOW VOL'}</span></div>`;
 
-  document.getElementById('chop-range').textContent = '$' + o.chop.range_60s.toFixed(1);
-  document.getElementById('chop-eff').textContent = o.chop.efficiency_3m.toFixed(2);
-  const cEl = document.getElementById('chop-status');
-  cEl.textContent = o.chop.clear ? 'CLEAR' : 'CHOP / WAIT';
-  cEl.className = o.chop.clear ? 'pill pill-ok' : 'pill pill-warn';
-  document.getElementById('zone-room').textContent =
-    `${o.room_up != null ? '+$' + o.room_up.toFixed(0) : 'open'} / ${o.room_down != null ? '-$' + o.room_down.toFixed(0) : 'open'}`;
+    document.getElementById('chop-range').textContent = '$' + o.chop.range_60s.toFixed(1);
+    document.getElementById('chop-eff').textContent = o.chop.efficiency_3m.toFixed(2);
+    const cEl = document.getElementById('chop-status');
+    cEl.textContent = o.chop.clear ? 'CLEAR' : 'CHOP / WAIT';
+    cEl.className = o.chop.clear ? 'pill pill-ok' : 'pill pill-warn';
+    document.getElementById('zone-room').textContent =
+      `${o.room_up != null ? '+$' + o.room_up.toFixed(0) : 'open'} / ${o.room_down != null ? '-$' + o.room_down.toFixed(0) : 'open'}`;
 
-  const fzEl = document.getElementById('fresh-zone-note');
-  if (o.into_fresh_zone || o.recent_fresh_block) {
-    fzEl.innerHTML = `<span class="pill pill-warn">INTO FRESH ZONE (&le;$15 to t=0 zone; A/B downgraded to C)</span>`;
-    fzEl.style.display = 'block';
+    const fzEl = document.getElementById('fresh-zone-note');
+    if (o.into_fresh_zone || o.recent_fresh_block) {
+      fzEl.innerHTML = `<span class="pill pill-warn">INTO FRESH ZONE (&le;$15 to t=0 zone; A/B downgraded to C)</span>`;
+      fzEl.style.display = 'block';
+    } else {
+      fzEl.style.display = 'none';
+    }
   } else {
-    fzEl.style.display = 'none';
+    const nBars = (state.bars || []).length;
+    document.getElementById('tf-grid').innerHTML = `<div style="grid-column:span 4;color:var(--muted);padding:6px">Warming 15m MTF (${nBars} bars)...</div>`;
+    const leanEl = document.getElementById('lean-badge');
+    leanEl.textContent = 'WARMING UP';
+    leanEl.className = 'pill pill-warn';
+    document.getElementById('flow-panel').innerHTML = '<div style="color:var(--muted)">Collecting live 15s/30s/60s flow...</div>';
   }
 
   const sigs = (state.signals || []).slice().reverse().slice(0, 8);
@@ -1324,14 +1505,58 @@ setInterval(poll, 1500);
 """
 
 
-def make_handler(feed: LiveTradeFeed):
+def make_handler(feed: LiveTradeFeed, paper_feed=None):
+    latest_chart_state: dict = {"state": None}
+
+    def _send_json(handler: BaseHTTPRequestHandler, status: HTTPStatus, data: dict) -> None:
+        payload = json.dumps(data).encode("utf-8")
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Content-Length", str(len(payload)))
+        handler.end_headers()
+        handler.wfile.write(payload)
+
+    def _read_json_body(handler: BaseHTTPRequestHandler) -> dict:
+        raw_len = handler.headers.get("Content-Length", "0")
+        length = int(raw_len)
+        if length < 0 or length > 65536:
+            raise ValueError("Invalid request payload size")
+        raw = handler.rfile.read(length) if length > 0 else b"{}"
+        parsed = json.loads(raw.decode("utf-8") or "{}")
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON body must be an object")
+        return parsed
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             parsed = urlparse(self.path)
             if parsed.path == "/":
-                body = CHART_HTML.encode("utf-8")
+                html = CHART_HTML
+                if paper_feed is not None:
+                    html = html.replace(
+                        "</body>",
+                        '<a href="/paper" style="position:fixed;bottom:14px;right:14px;z-index:999;'
+                        'background:#1e60d5;color:#fff;padding:8px 14px;border-radius:999px;'
+                        'font:600 12px/1 sans-serif;text-decoration:none;'
+                        'box-shadow:0 4px 14px rgba(0,0,0,0.45);border:1px solid #4c9aff;">'
+                        'Open Paper Desk (/paper) &rarr;</a></body>',
+                        1,
+                    )
+                body = html.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if parsed.path == "/paper" and paper_feed is not None:
+                from .manual_paper import PAPER_HTML
+
+                body = PAPER_HTML.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -1342,21 +1567,64 @@ def make_handler(feed: LiveTradeFeed):
                 tf = 5 if raw_tf == "5" else (15 if raw_tf == "15" else 10)
                 bias = qs.get("bias", ["0"])[0] == "1"
                 show_c = qs.get("show_c", ["0"])[0] == "1"
-                payload = json.dumps(
-                    feed.snapshot(
-                        tf_seconds=tf,
-                        show_c_signals=show_c,
-                        require_bias_alignment=bias,
-                    )
-                ).encode("utf-8")
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                snap = feed.snapshot(
+                    tf_seconds=tf,
+                    show_c_signals=show_c,
+                    require_bias_alignment=bias,
+                )
+                latest_chart_state["state"] = snap
+                _send_json(self, HTTPStatus.OK, snap)
+                return
+            if parsed.path == "/api/paper/state" and paper_feed is not None:
+                chart_snap = latest_chart_state["state"]
+                if chart_snap is None:
+                    chart_snap = feed.snapshot(tf_seconds=10)
+                    latest_chart_state["state"] = chart_snap
+                _send_json(self, HTTPStatus.OK, paper_feed.paper_state(chart_state=chart_snap))
                 return
             self.send_error(HTTPStatus.NOT_FOUND)
+
+        def do_POST(self):
+            if paper_feed is None:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            parsed = urlparse(self.path)
+            try:
+                body = _read_json_body(self)
+                if parsed.path == "/api/paper/buy":
+                    quote = paper_feed.current_quote()
+                    res = paper_feed.ledger.buy(
+                        ticker=str(body.get("ticker") or quote.get("ticker") or ""),
+                        side=str(body.get("side") or ""),
+                        quote=quote,
+                        qty=body.get("qty"),
+                        spend_dollars=body.get("spend_dollars"),
+                        strike=quote.get("strike"),
+                        close_time=quote.get("close_time"),
+                    )
+                    _send_json(self, HTTPStatus.OK, res)
+                    return
+                if parsed.path == "/api/paper/sell":
+                    quote = paper_feed.current_quote()
+                    res = paper_feed.ledger.sell(
+                        ticker=str(body.get("ticker") or quote.get("ticker") or ""),
+                        side=str(body.get("side") or ""),
+                        quote=quote,
+                        qty=body.get("qty"),
+                    )
+                    _send_json(self, HTTPStatus.OK, res)
+                    return
+                if parsed.path == "/api/paper/deposit":
+                    res = paper_feed.ledger.deposit(body.get("amount"))
+                    _send_json(self, HTTPStatus.OK, res)
+                    return
+                if parsed.path == "/api/paper/reset":
+                    res = paper_feed.ledger.reset_account()
+                    _send_json(self, HTTPStatus.OK, res)
+                    return
+                self.send_error(HTTPStatus.NOT_FOUND)
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                _send_json(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
 
         def log_message(self, format, *args):
             return
@@ -1365,19 +1633,25 @@ def make_handler(feed: LiveTradeFeed):
 
 
 def main() -> int:
+    from .manual_paper import KalshiFastBookFeed, ManualPaperLedger
+
     parser = argparse.ArgumentParser(description="Live Bucko-style manual BTC15 chart server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
 
-    feed = LiveTradeFeed(ROOT)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(feed))
-    print(f"Bucko-style manual chart listening on http://{args.host}:{args.port}/", flush=True)
+    paper_ledger = ManualPaperLedger(ROOT / "data" / "manual_paper.sqlite3")
+    paper_feed = KalshiFastBookFeed(ROOT, paper_ledger)
+    feed = LiveTradeFeed(ROOT, paper_feed=paper_feed)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(feed, paper_feed=paper_feed))
+    print(f"Bucko-style manual chart listening on http://{args.host}:{args.port}/ (paper desk: /paper)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         return 0
     finally:
+        paper_feed.stop()
+        paper_ledger.close()
         server.server_close()
 
 

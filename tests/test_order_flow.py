@@ -75,10 +75,16 @@ class BookFlowTests(unittest.TestCase):
                         store.db.execute('INSERT INTO trades VALUES(?,?,?,?,?,?,?)',
                             ('coinbase',str(days),at,at,100,1,'buy'))
                     store.sample('news_test','old_news',1,1,{'title':'old'})
-                store.prune(now)
+                store.prune(now, batch_size=1)
                 ids={r[0] for r in store.db.execute("SELECT sample_id FROM samples WHERE source='coinbase_micro'")}
                 self.assertEqual(ids,{'20','30'})
                 self.assertEqual({r[0] for r in store.db.execute('SELECT trade_id FROM trades')},ids)
                 self.assertIsNotNone(store.latest('news_test',now,now))
-            finally:
+                # try_status must swallow DB errors instead of crashing collector threads
                 store.close()
+                self.assertFalse(store.try_status('coinbase_micro', now, 'unavailable', 'db locked'))
+            finally:
+                try:
+                    store.close()
+                except Exception:
+                    pass

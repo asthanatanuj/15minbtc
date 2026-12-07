@@ -141,7 +141,7 @@ class CoinbaseRecorder(threading.Thread):
             while not self.stop.is_set():
                 connection = None
                 try:
-                    connection = websocket.create_connection("wss://ws-feed.exchange.coinbase.com", timeout=5)
+                    connection = websocket.create_connection("wss://ws-feed.exchange.coinbase.com", timeout=10)
                     connection.send(json.dumps({"type": "subscribe", "product_ids": ["BTC-USD"],
                                                 "channels": ["level2_batch", "matches", "heartbeat"]}))
                     book, last_flush, pending = CoinbaseBook(), 0, []
@@ -161,13 +161,16 @@ class CoinbaseRecorder(threading.Thread):
                                     store.sample("coinbase_micro", int(now), book.book_at, now, snapshot)
                             pending.clear()
                             if snapshot:
-                                store.status("coinbase_micro", now, "collecting", "Public L2 depth, trades and batched BBO flow; 10/30/60s coverage")
+                                store.try_status("coinbase_micro", now, "collecting", "Public L2 depth, trades and batched BBO flow; 10/30/60s coverage")
                             last_flush = now
                 except Exception as exc:
-                    store.status("coinbase_micro", time.time(), "unavailable", type(exc).__name__ + ": " + str(exc)[:160])
+                    store.try_status("coinbase_micro", time.time(), "unavailable", type(exc).__name__ + ": " + str(exc)[:160])
                     self.stop.wait(5)
                 finally:
                     if connection:
-                        connection.close()
+                        try:
+                            connection.close()
+                        except Exception:
+                            pass
         finally:
             store.close()

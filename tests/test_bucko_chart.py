@@ -1,12 +1,17 @@
 from datetime import datetime, timezone
+from pathlib import Path
+import tempfile
+import time
 import unittest
 
 from btc15.bucko_backtest import build_10s_bars_from_ticks
 from btc15.bucko_chart import (
+    LiveTradeFeed,
     compute_bucko_chart_state,
     compute_contract_analytics,
     utc_session_info,
 )
+from btc15.research_store import ResearchStore
 
 
 def _buckets_from_ticks(ticks):
@@ -219,6 +224,73 @@ class BuckoChartTests(unittest.TestCase):
 
         t_ny = datetime(2026, 12, 3, 18, 0, tzinfo=timezone.utc).timestamp()
         self.assertEqual(utc_session_info(t_ny)["session"], "NY")
+
+    def test_stale_brti_and_stale_bars_withhold_fake_fair_value(self):
+        base = 1796000000
+        ticks = [(base + i * 10 + 1.0, 60000.0 + (i % 3), 0.1, "buy") for i in range(96)]
+        buckets = _buckets_from_ticks(ticks)
+        now = base + 10_000.0  # >100m stale
+        st = compute_bucko_chart_state(
+            buckets,
+            tf_seconds=10,
+            now_ts=now,
+            market_context={
+                "strike": 59950.0,
+                "remaining_s": 240.0,
+                "brti_at": now - 600.0,
+                "brti_age_s": 600.0,
+                "brti_stale": True,
+                "brti_last": 60100.0,
+                "yes_ask": 0.43,
+                "no_ask": 0.58,
+            },
+        )
+        self.assertTrue(st["feed_health"]["brti_stale"])
+        self.assertTrue(st["feed_health"]["bars_stale"])
+        self.assertTrue(st["analytics"]["stale_spot"])
+        self.assertNotIn("fair_yes_c", st["analytics"])
+
+        # With fresh micro_spot (fallback), analytics computes fair_yes_c without using stale BRTI
+        st_fb = compute_bucko_chart_state(
+            buckets,
+            tf_seconds=10,
+            now_ts=now,
+            market_context={
+                "strike": 59950.0,
+                "remaining_s": 240.0,
+                "brti_at": now - 600.0,
+                "brti_age_s": 600.0,
+                "brti_stale": True,
+                "micro_spot": 60010.0,
+                "yes_ask": 0.60,
+                "no_ask": 0.41,
+            },
+        )
+        self.assertEqual(st_fb["analytics"]["spot_source"], "Coinbase L2 fallback")
+        self.assertEqual(st_fb["analytics"]["spot"], 60010.0)
+        self.assertIn("fair_yes_c", st_fb["analytics"])
+
+    def test_live_trade_feed_loads_initial_trades_and_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = ResearchStore(root / "data" / "research.sqlite3")
+            try:
+                now = time.time()
+                with store.db:
+                    for i in range(200):
+                        t = now - (200 - i) * 5.0
+                        store.db.execute(
+                            "INSERT INTO trades VALUES (?,?,?,?,?,?,?)",
+                            ("coinbase", f"t{i}", t, t, 50000.0 + i, 0.05, "buy"),
+                        )
+                    store.sample("brti", "1", now - 1.0, now, {"value": 50199.5})
+            finally:
+                store.close()
+            feed = LiveTradeFeed(root, enable_rest_fallback=False)
+            snap = feed.snapshot(tf_seconds=10)
+            self.assertGreater(len(snap["bars"]), 0)
+            self.assertEqual(snap["analytics"]["spot_source"], "BRTI")
+            self.assertFalse(snap["feed_health"]["brti_stale"])
 
 
 if __name__ == "__main__":

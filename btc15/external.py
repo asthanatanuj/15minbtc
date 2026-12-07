@@ -98,7 +98,9 @@ class ExternalRecorder(threading.Thread):
     def run(self):
         store, session = ResearchStore(self.path), requests.Session()
         session.headers.update({"User-Agent": "BTC15-local-research/0.4"})
-        next_news = next_calendar = next_stocks = next_prune = 0.
+        now0 = time.time()
+        next_news = next_calendar = next_stocks = 0.
+        next_prune = now0 + 300.
 
         def get(url, **kwargs):
             response = session.get(url, timeout=5, allow_redirects=False, **kwargs)
@@ -111,9 +113,9 @@ class ExternalRecorder(threading.Thread):
         def attempt(source, operation):
             try:
                 detail = operation()
-                store.status(source, time.time(), "collecting", detail)
+                store.try_status(source, time.time(), "collecting", detail)
             except Exception as exc:
-                store.status(source, time.time(), "unavailable", type(exc).__name__ + ": data unavailable; retrying")
+                store.try_status(source, time.time(), "unavailable", type(exc).__name__ + ": data unavailable; retrying")
 
         def quote(source, url, parser):
             response = get(url)
@@ -186,7 +188,7 @@ class ExternalRecorder(threading.Thread):
             key = os.environ.get("APCA_API_KEY_ID") or credentials.get("alpaca_api_key_id")
             secret = os.environ.get("APCA_API_SECRET_KEY") or credentials.get("alpaca_api_secret_key")
             if not key or not secret:
-                store.status("equities", time.time(), "not_configured", "Optional IEX stock feed needs local Alpaca data credentials; see FEED_SETUP.md")
+                store.try_status("equities", time.time(), "not_configured", "Optional IEX stock feed needs local Alpaca data credentials; see FEED_SETUP.md")
                 return
             cutoff = int(time.time()) // 60 * 60
             response = get("https://data.alpaca.markets/v2/stocks/bars", params={"symbols": ",".join(EQUITIES),
@@ -210,7 +212,7 @@ class ExternalRecorder(threading.Thread):
                         store.sample("equity_" + symbol, int(at), at + 60, now, {"close": candle.close, "volume": candle.volume, "feed": "IEX"})
                         count += 1
                         fresh += at + 60 >= now - 120
-            store.status("equities", now, "collecting" if fresh else "no_recent_bars", f"{fresh} fresh completed IEX bars ({count} cached); old/closed-session bars are excluded")
+            store.try_status("equities", now, "collecting" if fresh else "no_recent_bars", f"{fresh} fresh completed IEX bars ({count} cached); old/closed-session bars are excluded")
 
         try:
             while not self.stop.is_set():
@@ -231,10 +233,13 @@ class ExternalRecorder(threading.Thread):
                     try:
                         equities()
                     except Exception:
-                        store.status("equities", time.time(), "unavailable", "Verify IEX credentials, entitlement, and connection")
+                        store.try_status("equities", time.time(), "unavailable", "Verify IEX credentials, entitlement, and connection")
                     next_stocks = began + 60
                 if began >= next_prune:
-                    store.prune(began)
+                    try:
+                        store.prune(began)
+                    except Exception:
+                        pass
                     next_prune = began + 3600
                 self.stop.wait(max(.1, 5 - (time.time() - began)))
         finally:

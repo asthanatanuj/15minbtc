@@ -12,19 +12,23 @@ RAW_RETENTION_DAYS = 30  # Preserve multiple weeks for microstructure/settlement
 class ResearchStore:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, timeout=10)
+        self.db = sqlite3.connect(path, timeout=30.0)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA busy_timeout=30000")
         self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS samples (
                 source TEXT, sample_id TEXT, event_at REAL NOT NULL, available_at REAL NOT NULL,
                 payload TEXT NOT NULL, PRIMARY KEY(source,sample_id));
             CREATE INDEX IF NOT EXISTS samples_asof ON samples(source,available_at,event_at);
             CREATE INDEX IF NOT EXISTS samples_event_asof ON samples(source,event_at DESC,available_at DESC);
+            CREATE INDEX IF NOT EXISTS samples_available_at ON samples(available_at);
             CREATE TABLE IF NOT EXISTS trades (
                 venue TEXT, trade_id TEXT, event_at REAL NOT NULL, received_at REAL NOT NULL,
                 price REAL NOT NULL, size REAL NOT NULL, taker_side TEXT NOT NULL,
                 PRIMARY KEY(venue,trade_id));
+            CREATE INDEX IF NOT EXISTS trades_received_at ON trades(received_at);
             CREATE TABLE IF NOT EXISTS feed_status (
                 source TEXT PRIMARY KEY, checked_at REAL, state TEXT, detail TEXT);
             CREATE TABLE IF NOT EXISTS calendar_events (
@@ -51,10 +55,35 @@ class ResearchStore:
                             "checked_at=excluded.checked_at,state=excluded.state,detail=excluded.detail",
                             (source, now, state, str(detail)[:300]))
 
-    def prune(self, now, retention_days=RAW_RETENTION_DAYS):
-        with self.db:
-            self.db.execute("DELETE FROM trades WHERE received_at<?", (now - retention_days * 86400,))
-            self.db.execute("DELETE FROM samples WHERE available_at<? AND source NOT LIKE 'news_%'", (now - retention_days * 86400,))
+    def try_status(self, source, now, state, detail) -> bool:
+        """Best-effort feed status update that never kills background collector threads on DB contention."""
+        try:
+            self.status(source, now, state, detail)
+            return True
+        except sqlite3.Error:
+            return False
+
+    def prune(self, now, retention_days=RAW_RETENTION_DAYS, batch_size=10000):
+        cutoff = now - retention_days * 86400
+        while True:
+            with self.db:
+                cur = self.db.execute(
+                    "DELETE FROM trades WHERE rowid IN (SELECT rowid FROM trades WHERE received_at<? LIMIT ?)",
+                    (cutoff, batch_size),
+                )
+                deleted = cur.rowcount
+            if deleted < batch_size:
+                break
+        while True:
+            with self.db:
+                cur = self.db.execute(
+                    "DELETE FROM samples WHERE rowid IN "
+                    "(SELECT rowid FROM samples WHERE available_at<? AND source NOT LIKE 'news_%' LIMIT ?)",
+                    (cutoff, batch_size),
+                )
+                deleted = cur.rowcount
+            if deleted < batch_size:
+                break
 
     def close(self):
         self.db.close()
