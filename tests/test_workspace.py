@@ -1,0 +1,244 @@
+"""Exercise the product boundary with real HTTP, SQLite persistence and paper fills."""
+
+import csv
+from io import StringIO
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch, Mock
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from btcdesk.data import forecast_status, read_rows, Library
+from btcdesk.paths import Paths, ROOT
+from btcdesk.runtime import Runtime
+from btcdesk.server import DeskServer, make_handler
+
+
+class ForecastFreshnessTests(unittest.TestCase):
+    def setUp(self):
+        self.f = dict(ticker="A", forecast_created_at=1000, close_time=1600, p_yes=.7)
+
+    def test_current_matching_contract(self):
+        self.assertEqual(forecast_status(self.f, 1040, "A")["state"], "current")
+
+    def test_expired_wrong_contract_future_and_old_receipts_are_delayed(self):
+        for now, ticker in ((1600, "A"), (1040, "B"), (999, "A"), (1091, "A")):
+            with self.subTest(now=now, ticker=ticker):
+                self.assertEqual(forecast_status(self.f, now, ticker)["state"], "delayed")
+
+    def test_missing_forecast_is_an_explicit_wait(self):
+        self.assertEqual(forecast_status(None)["state"], "waiting")
+
+    def test_invalid_probability_or_timestamps_never_reach_current_cards(self):
+        for extra in (dict(p_yes=float("nan")), dict(p_yes=1.5), dict(p_yes=True),
+                      dict(forecast_created_at="invalid"), dict(close_time=float("inf"))):
+            self.assertEqual(forecast_status(self.f | extra, 1040, "A")["state"], "waiting")
+
+    def test_database_reader_cannot_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "source.sqlite3"
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE evidence (value TEXT)")
+            db.execute("INSERT INTO evidence VALUES ('original')")
+            db.commit(); db.close()
+            with self.assertRaises(sqlite3.OperationalError):
+                read_rows(path, "DELETE FROM evidence")
+            self.assertEqual(read_rows(path, "SELECT value FROM evidence"), [{"value": "original"}])
+
+    def test_chart_resume_only_reads_bounded_tail_after_long_absence(self):
+        from btc15.bucko_chart import LiveTradeFeed
+        from btc15.research_store import ResearchStore
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = ResearchStore(root / "data/research.sqlite3")
+            base = int(time.time() // 5) * 5 - 100
+            def insert(i):
+                store.db.execute("INSERT INTO trades VALUES (?,?,?,?,?,?,?)",
+                    ("coinbase", str(i), base+5*i, base+5*i, 60000+i, .1, "buy"))
+                store.db.commit()
+            insert(0)
+            feed = LiveTradeFeed(root, lookback_rows=3, enable_rest_fallback=False)
+            for i in range(1, 11):
+                insert(i)
+            feed.refresh()
+            self.assertEqual(feed.last_rowid, 11)
+            self.assertEqual(set(feed.buckets_5s), {base, base+40, base+45, base+50})
+            feed._session.close(); store.close()
+
+
+class WorkspaceHTTPTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.source = self.base / "original"
+        self.source.mkdir()
+        self.paths = Paths(ROOT, self.source, self.base / "workspace")
+        self.runtime = Runtime(self.paths, demo=True)
+        self.runtime.start()
+        self.server = DeskServer(("127.0.0.1", 0), make_handler(self.runtime))
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.token = self.request("/api/bootstrap")[1]["token"]
+
+    def tearDown(self):
+        self.server.shutdown(); self.server.server_close(); self.thread.join()
+        self.runtime.close()
+        self.tmp.cleanup()
+
+    def request(self, path, body=None, *, headers=None, raw=False):
+        data = None if body is None else json.dumps(body).encode()
+        head = {"Content-Type": "application/json", "X-Desk-Token": self.token} if hasattr(self, "token") else {}
+        head.update(headers or {})
+        request = Request(self.url+path, data=data, headers=head)
+        try:
+            response = urlopen(request, timeout=5)
+        except HTTPError as error:
+            response = error
+        with response:
+            content = response.read()
+            return response.status, content if raw else json.loads(content), response.headers
+
+    def buy(self, **overrides):
+        body = dict(ticker="DEMO-BTC15", side="yes", qty=10, expected_price=.64)
+        return self.request("/api/paper/buy", body | overrides)
+
+    def test_overview_is_a_complete_explicit_demo(self):
+        status, data, _ = self.request("/api/overview?tf=5")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["demo"])
+        self.assertEqual(data["chart"]["tf_seconds"], 5)
+        self.assertGreater(len(data["chart"]["bars"]), 10)
+        self.assertEqual(data["forecast"]["state"], "current")
+        self.assertFalse(list(self.source.iterdir()), "The original directory must stay untouched")
+
+    def test_invalid_timeframe_returns_readable_error(self):
+        status, data, _ = self.request("/api/overview?tf=60")
+        self.assertEqual(status, 400)
+        self.assertIn("5, 10, or 15", data["error"])
+
+    def test_paper_buy_sell_fees_history_and_csv_agree(self):
+        self.assertEqual(self.buy()[0], 200)
+        snapshot = self.request("/api/paper")[1]
+        self.assertAlmostEqual(snapshot["account"]["cash"], 293.43)
+        self.assertEqual(snapshot["open_positions"][0]["qty"], 10)
+        self.assertEqual(snapshot["open_positions"][0]["mark_basis"], "Live bid")
+        status, _, _ = self.request("/api/paper/sell", dict(ticker="DEMO-BTC15", side="yes", qty=10, expected_price=.61))
+        self.assertEqual(status, 200)
+        snapshot = self.request("/api/paper")[1]
+        self.assertEqual(snapshot["open_positions"], [])
+        self.assertAlmostEqual(snapshot["account"]["cash"], 299.36)
+        self.assertAlmostEqual(snapshot["account"]["realized_pnl"], -.64)
+        status, content, headers = self.request("/api/paper/export", raw=True)
+        rows = list(csv.DictReader(StringIO(content.decode("utf-8-sig"))))
+        self.assertEqual([r["action"] for r in rows], ["BUY", "SELL"])
+        self.assertEqual(rows[-1]["realized_pnl"], "-0.6400")
+        self.assertIn("attachment", headers["Content-Disposition"])
+
+    def test_account_persists_across_runtime_restart(self):
+        self.buy()
+        other = Runtime(self.paths, demo=True)
+        try:
+            self.assertAlmostEqual(other.ledger.state_snapshot()["account"]["cash"], 293.43)
+        finally:
+            other.close()
+
+    def test_stale_expired_or_future_quote_cannot_fill(self):
+        current = self.runtime.feed.current_quote()
+        for overrides in (dict(updated_at=time.time()-10, stale=False), dict(close_time=time.time()-1),
+                          dict(updated_at=time.time()+10, stale=False)):
+            with self.subTest(overrides=overrides), patch.object(self.runtime.feed, "current_quote", return_value=current | overrides):
+                self.assertEqual(self.buy()[0], 400)
+        self.assertEqual(self.runtime.ledger.state_snapshot()["account"]["cash"], 300)
+
+    def test_rollover_price_movement_and_depth_are_rechecked(self):
+        for overrides in (dict(ticker="previous-market"), dict(expected_price=.60), dict(qty=86)):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(self.buy(**overrides)[0], 400)
+        self.assertEqual(self.runtime.ledger.state_snapshot()["account"]["cash"], 300)
+
+    def test_fractional_boolean_and_negative_quantity_cannot_fill(self):
+        for qty in (True, 1.5, 0, -2, "10"):
+            with self.subTest(qty=qty):
+                self.assertEqual(self.buy(qty=qty)[0], 400)
+
+    def test_stale_mark_uses_cost_and_disables_sale(self):
+        self.buy()
+        quote = self.runtime.feed.current_quote() | dict(stale=True, yes_bid=.99)
+        with patch.object(self.runtime.feed, "current_quote", return_value=quote):
+            position = self.request("/api/paper")[1]["open_positions"][0]
+        self.assertEqual(position["mark_basis"], "Entry cost")
+        self.assertEqual(position["mark_value"], 6.4)
+        self.assertFalse(position["can_sell"])
+
+    def test_csrf_and_cross_origin_requests_are_rejected(self):
+        body = dict(ticker="DEMO-BTC15", side="yes", qty=1, expected_price=.64)
+        for headers in ({"X-Desk-Token": ""}, {"Origin": "https://unrelated.example"}, {"Host": "unrelated.example"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request("/api/paper/buy", body, headers=headers)[0], 403)
+        self.assertEqual(self.runtime.ledger.state_snapshot()["account"]["cash"], 300)
+
+    def test_deposit_is_recorded_separately_from_profit(self):
+        self.assertEqual(self.request("/api/paper/deposit", {"amount": 50})[0], 200)
+        account = self.request("/api/paper")[1]["account"]
+        self.assertEqual(account["cash"], 350)
+        self.assertEqual(account["net_pnl"], 0)
+        for amount in (-10, 0, True, "50", float("nan")):
+            self.assertEqual(self.request("/api/paper/deposit", {"amount": amount})[0], 400)
+
+    def test_authenticated_stop_leaves_account_intact(self):
+        self.buy()
+        self.assertEqual(self.request("/api/shutdown", {})[0], 200)
+        self.thread.join(timeout=2)
+        self.assertFalse(self.thread.is_alive())
+        self.assertAlmostEqual(self.runtime.ledger.state_snapshot()["account"]["cash"], 293.43)
+
+    def test_library_only_serves_known_documents_and_sandboxes_html(self):
+        directory = self.runtime.library.source / "data/reports/example"
+        directory.mkdir(parents=True)
+        (directory / "report.html").write_text("<script>alert('no')</script><h1>Evidence</h1>")
+        self.runtime.library.updated = 0
+        entries = self.request("/api/library")[1]
+        report = next(e for e in entries if e["format"] == "html")
+        status, content, headers = self.request("/api/document?id="+report["id"], raw=True)
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Security-Policy"].startswith("sandbox;"))
+        self.assertNotIn("allow-scripts", headers["Content-Security-Policy"])
+        self.assertEqual(self.request("/api/document?id=../../config.json")[0], 400)
+        self.assertEqual(self.request("/../config.json")[0], 404)
+
+
+class HourlyIntegrationTests(unittest.TestCase):
+    def test_recent_candles_are_time_bounded_to_avoid_cached_stale_endpoint(self):
+        from btc1h.live_advisor import fetch_recent_coinbase_1m
+        session = Mock()
+        response = session.get.return_value
+        response.json.return_value = [[1790000040, 99, 102, 100, 101, 1], [1790000100, 99, 102, 100, 101, 1]]
+        with patch("btc1h.live_advisor.time.time", return_value=1790000105):
+            result = fetch_recent_coinbase_1m(session)
+        kwargs = session.get.call_args.kwargs
+        self.assertIn("start", kwargs["params"])
+        self.assertIn("end", kwargs["params"])
+        self.assertEqual([r[0] for r in result], [1790000040])
+
+    def test_equity_market_window_tracks_new_york_daylight_saving(self):
+        from datetime import datetime, timezone
+        import numpy as np
+        from btc1h.features import BTC_FEATURE_NAMES
+        from btc1h.live_advisor import build_live_btc_vector
+        store = Mock(); store.latest.return_value = None
+        bars = [(i*60, 60000., 60002., 59998., 60000.+.01*i) for i in range(12500)]
+        for stamp, expected in (("2026-07-06T13:45:00", 1), ("2026-12-07T13:45:00", 0), ("2026-12-07T14:45:00", 1)):
+            cutoff = int(datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc).timestamp())
+            vector = build_live_btc_vector({}, cutoff=cutoff, strike=60000, remaining_min=45,
+                                          cb_bars=bars, live_store=store, research_db=None)
+            self.assertEqual(vector[BTC_FEATURE_NAMES.index("us_market_open")], expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

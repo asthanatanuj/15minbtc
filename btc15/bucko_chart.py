@@ -885,15 +885,22 @@ class LiveTradeFeed:
         conn = open_ro_sqlite(self.root / "data" / "research.sqlite3", row_factory=False)
         if conn is not None:
             try:
+                newest = conn.execute("SELECT MAX(rowid) FROM trades").fetchone()
+                newest_id = int(newest[0] or 0)
+                # Browser tabs may be closed for hours while the recorder runs.
+                # Resume from a bounded tail instead of loading millions of ticks
+                # that will immediately be discarded by the chart's retention.
+                start_id = max(self.last_rowid, newest_id - self.lookback_rows)
                 rows = conn.execute(
                     "SELECT rowid, received_at, price, size, taker_side FROM trades "
                     "WHERE rowid > ? AND +venue='coinbase' ORDER BY rowid ASC",
-                    (self.last_rowid,),
+                    (start_id,),
                 ).fetchall()
                 if rows:
                     self._ingest_rows(rows)
                     self._prune()
                     self._candles_source = "coinbase_db"
+                self.last_rowid = max(self.last_rowid, newest_id)
             finally:
                 conn.close()
         now = time.time()

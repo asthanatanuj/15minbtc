@@ -165,7 +165,12 @@ class TestBtc1hSuite(unittest.TestCase):
                 )
                 self.assertTrue(0.0 < scored["p_fair_yes"] < 1.0)
                 self.assertTrue(0.0 < scored["p_spot_up_1h"] < 1.0)
-                self.assertTrue(0.01 <= scored["maker_limit"] <= 0.99)
+                if scored["maker_available"]:
+                    self.assertTrue(0.01 <= scored["maker_limit"] <= 0.99)
+                    self.assertGreaterEqual(scored["res_maker_edge_c"], 2.0)
+                else:
+                    self.assertIsNone(scored["maker_limit"])
+                    self.assertIsNone(scored["res_maker_edge_c"])
 
                 # Verify np.clip saturates extreme OOD volatility/dispersion inputs & bundle contains no __main__ refs
                 bundle_path = tmp_path / "bundle.joblib"

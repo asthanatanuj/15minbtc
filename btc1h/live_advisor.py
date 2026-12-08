@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import time
+from zoneinfo import ZoneInfo
 
 import joblib
 import numpy as np
@@ -32,13 +33,18 @@ from .models import _logit, _raw_blend_logits, apply_platt, eval_vol_baseline
 
 def fetch_recent_coinbase_1m(session: requests.Session, limit: int = 300) -> list[tuple[int, float, float, float, float]]:
     """Fetch recent closed Coinbase Exchange BTC-USD 1m bars in-memory (descending -> ascending)."""
-    resp = session.get("https://api.exchange.coinbase.com/products/BTC-USD/candles", params={"granularity": 60}, timeout=8)
+    end = int(time.time() // 60) * 60
+    resp = session.get("https://api.exchange.coinbase.com/products/BTC-USD/candles", params={
+        "granularity": 60,
+        "start": datetime.fromtimestamp(end - min(limit, 300) * 60, timezone.utc).isoformat(),
+        "end": datetime.fromtimestamp(end, timezone.utc).isoformat(),
+    }, timeout=8)
     resp.raise_for_status()
     now = int(time.time())
     bars = []
     for row in resp.json():
         t = int(row[0])
-        if t + 60 <= now:
+        if end - min(limit, 300) * 60 <= t < end and t + 60 <= now:
             # Coinbase format: [time, low, high, open, close, volume]
             bars.append((t, float(row[3]), float(row[2]), float(row[1]), float(row[4])))
     bars.sort(key=lambda r: r[0])
@@ -244,7 +250,8 @@ def build_live_btc_vector(
 
     # Equities
     dt_u = datetime.fromtimestamp(cutoff, tz=timezone.utc)
-    us_open = 1.0 if (dt_u.weekday() < 5 and 13 * 60 + 30 <= dt_u.hour * 60 + dt_u.minute <= 20 * 60) else 0.0
+    dt_ny = dt_u.astimezone(ZoneInfo("America/New_York"))
+    us_open = float(dt_ny.weekday() < 5 and 9 * 60 + 30 <= dt_ny.hour * 60 + dt_ny.minute < 16 * 60)
 
     def eq_live(sym: str) -> tuple[float, float, float]:
         er = live_store.latest(f"equity_{sym}", float(cutoff), 1200.0)
@@ -317,7 +324,9 @@ def score_live_opportunity(bundle: dict, x_btc: np.ndarray, mkt: dict, remaining
     ask = ya if best_side == "yes" else no_ask
     taker_edge = p_side - ask - kalshi_taker_fee(ask, 1)
     maker_target = math.floor((p_side - 0.02 - kalshi_maker_fee(bid, 1)) * 100.0) / 100.0
-    maker_limit = max(bid, min(round(ask - 0.01, 2), maker_target))
+    maker_limit = max(0.01, bid, min(round(ask - 0.01, 2), maker_target))
+    maker_available = (0.01 <= maker_limit <= 0.99 and maker_limit < ask and
+                       p_side - maker_limit - kalshi_maker_fee(maker_limit, 1) >= 0.02 - 1e-9)
 
     return {
         "ticker": mkt["ticker"],
@@ -330,8 +339,9 @@ def score_live_opportunity(bundle: dict, x_btc: np.ndarray, mkt: dict, remaining
         "yes_ask": ya,
         "suggested_side": best_side,
         "res_taker_edge_c": round(taker_edge * 100.0, 2),
-        "maker_limit": round(maker_limit, 2),
-        "res_maker_edge_c": round((p_side - maker_limit - kalshi_maker_fee(maker_limit, 1)) * 100.0, 2),
+        "maker_limit": round(maker_limit, 2) if maker_available else None,
+        "maker_available": maker_available,
+        "res_maker_edge_c": round((p_side - maker_limit - kalshi_maker_fee(maker_limit, 1)) * 100.0, 2) if maker_available else None,
     }
 
 
@@ -350,24 +360,37 @@ def _live_spot_price(session: requests.Session, research_db: Path = ROOT / "data
     return float(tk["price"]), "coinbase_ticker"
 
 
-def run_advisor_once(bundle_path: Path = ARTIFACT_DIR / "model_bundle.joblib") -> dict:
+def run_advisor_once(bundle_path: Path = ARTIFACT_DIR / "model_bundle.joblib", *,
+                     source_root: Path = ROOT, live_db_path: Path = LIVE_DB_PATH,
+                     collect_live: bool = True, quiet: bool = False) -> dict:
     bundle = joblib.load(bundle_path)
-    store = LiveContextStore(LIVE_DB_PATH)
+    source_root = Path(source_root)
+    store = LiveContextStore(Path(live_db_path))
     session = requests.Session()
     session.headers.update({"User-Agent": "BTC1H-advisor/1.0"})
     try:
-        collect_once(store, session)
-        spot_now, spot_src = _live_spot_price(session)
+        if collect_live:
+            collect_once(store, session)
+        spot_now, spot_src = _live_spot_price(session, source_root / "data/research.sqlite3")
         # Load last 10 days from history.sqlite3 + top up most recent minutes from Coinbase
-        hcon = open_ro(ROOT / "data/history.sqlite3")
-        rows = hcon.execute("SELECT time, open, high, low, close FROM candles ORDER BY time DESC LIMIT 13000").fetchall()
-        hcon.close()
+        hcon = open_ro(source_root / "data/history.sqlite3") if (source_root / "data/history.sqlite3").is_file() else None
+        try:
+            rows = hcon.execute("SELECT time, open, high, low, close FROM candles ORDER BY time DESC LIMIT 13000").fetchall() if hcon else []
+        finally:
+            if hcon:
+                hcon.close()
         bar_map = {int(t): (int(t), float(o), float(h), float(l), float(c)) for t, o, h, l, c in rows}
         for r in fetch_recent_coinbase_1m(session, limit=300):
             bar_map[r[0]] = r
-        cb_bars = [bar_map[t] for t in sorted(bar_map)]
         now_ts = int(time.time())
-        cutoff = cb_bars[-1][0] + 60
+        cb_bars = [bar_map[t] for t in sorted(bar_map) if t + 60 <= now_ts]
+        if not cb_bars or now_ts - (cb_bars[-1][0] + 60) > 120:
+            raise ValueError("Waiting for fresh completed Coinbase candles")
+        if len(cb_bars) < 4320 or any(b[0] - a[0] != 60 for a, b in zip(cb_bars[-4320:], cb_bars[-4319:])):
+            raise ValueError("The hourly model needs three days of continuous completed minute candles")
+        # Live context was collected after the last minute boundary. Its availability
+        # must be evaluated at the actual decision time, not at that earlier boundary.
+        cutoff = now_ts
         ev, ct, strikes = fetch_active_kxbtcd_event(session, spot_now)
         rem_min = max(1.0, (ct - now_ts) / 60.0)
 
@@ -376,9 +399,11 @@ def run_advisor_once(bundle_path: Path = ARTIFACT_DIR / "model_bundle.joblib") -
             x = build_live_btc_vector(
                 bundle, cutoff=cutoff, strike=m["strike"], remaining_min=rem_min,
                 cb_bars=cb_bars, live_store=store, live_spot=spot_now,
+                research_db=source_root / "data/research.sqlite3",
             )
             results.append(score_live_opportunity(bundle, x, m, rem_min))
         out = {
+            "created_at": time.time(),
             "event": ev,
             "close_time_utc": datetime.fromtimestamp(ct, tz=timezone.utc).isoformat(),
             "minutes_remaining": round(rem_min, 1),
@@ -388,7 +413,8 @@ def run_advisor_once(bundle_path: Path = ARTIFACT_DIR / "model_bundle.joblib") -
             "p_btc_up_to_close": results[0]["p_spot_up_1h"] if results else None,
             "strikes": results,
         }
-        print(json.dumps(out, indent=2), flush=True)
+        if not quiet:
+            print(json.dumps(out, indent=2), flush=True)
         return out
     finally:
         session.close()

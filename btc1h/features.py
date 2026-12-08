@@ -7,6 +7,8 @@ Every input strictly enforces available_at <= decision_ts (zero lookahead).
 
 from __future__ import annotations
 
+from zoneinfo import ZoneInfo
+
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -505,10 +507,10 @@ class HistoricalFeatureContext:
         else:
             bin_avail, bin_oi_15, bin_oi_60, bin_top_ls, bin_taker_ls = 0.0, 0.0, 0.0, 1.0, 1.0
 
-        # Equities & US Session (regular NYSE/Nasdaq hours ~13:30-20:00 UTC weekdays)
+        # Regular US equity session; follow New York daylight-saving transitions.
         dt_u = datetime.fromtimestamp(cutoff, tz=timezone.utc)
-        mins_utc = dt_u.hour * 60 + dt_u.minute
-        us_open = 1.0 if (dt_u.weekday() < 5 and 13 * 60 + 30 <= mins_utc <= 20 * 60) else 0.0
+        dt_ny = dt_u.astimezone(ZoneInfo("America/New_York"))
+        us_open = float(dt_ny.weekday() < 5 and 9 * 60 + 30 <= dt_ny.hour * 60 + dt_ny.minute < 16 * 60)
 
         def eq_stats(sym: str) -> tuple[float, float, float]:
             ser = self.equities.get(sym)

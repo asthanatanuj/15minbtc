@@ -7,6 +7,7 @@ tmp/
 *.tmp
 .pytest_cache/
 .coverage
+node_modules/
 .env
 .env.*
 feed_credentials.json
