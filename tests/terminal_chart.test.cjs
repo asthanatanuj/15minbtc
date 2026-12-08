@@ -12,11 +12,11 @@ const python = [process.env.BTC_DESK_PYTHON, path.join(root, '.venv/Scripts/pyth
   path.join(root, '.venv/bin/python'), process.env.BTC_DESK_SOURCE &&
   path.join(process.env.BTC_DESK_SOURCE, '.venv/Scripts/python.exe')].find(p => p && fs.existsSync(p)) || 'python';
 const build = spawnSync(python, ['-c',
-  'import json; from btcdesk.terminal import terminal_assets; from btc15.bucko_chart import CHART_HTML; h,c,j=terminal_assets(); print(json.dumps(dict(html=h,css=c,js=j,original=CHART_HTML)))'],
+  'import json; from btcdesk.terminal import terminal_assets; from btc15.terminal_chart import CHART_HTML; h,c,j=terminal_assets(); print(json.dumps(dict(html=h,css=c,js=j,original=CHART_HTML)))'],
   {cwd:root, encoding:'utf8', env:{...process.env, OMP_NUM_THREADS:'2', OPENBLAS_NUM_THREADS:'2'}});
 assert.equal(build.status, 0, build.stderr);
 const source = JSON.parse(build.stdout);
-const css = source.css + fs.readFileSync(path.join(root, 'btcdesk/web/bucko.css'), 'utf8');
+const css = source.css + fs.readFileSync(path.join(root, 'btcdesk/web/terminal.css'), 'utf8');
 
 function fixtureState(query) {
   const tf = Number(query.get('tf') || 10);
@@ -72,7 +72,7 @@ async function fixture({dark=false, stale=false}={}) {
 function change(f,id,checked){const input=f.id(id);input.checked=checked;input.dispatchEvent(new f.w.Event('change'));}
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
-test('every original Bucko control, panel and output survives the visual integration',()=>{
+test('every original Terminal control, panel and output survives the visual integration',()=>{
   const old=new JSDOM(source.original), themed=new JSDOM(source.html);
   for(const element of old.window.document.querySelectorAll('[id]'))
     assert.ok(themed.window.document.getElementById(element.id),`Missing original output/control: ${element.id}`);

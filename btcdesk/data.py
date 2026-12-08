@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 import sqlite3
 import time
@@ -105,6 +106,22 @@ class Library:
         self.app, self.source = Path(app), Path(source)
         self.entries = {}
         self.updated = 0
+        # Archived research may live in an older checkout. Derive obsolete
+        # family labels from its directory names so previews and downloads use
+        # the current terminology without changing historical evidence on disk.
+        self.report_aliases = []
+        for directory in (self.source / "artifacts").glob("*_pressure_runs"):
+            prefix = directory.name.removesuffix("_pressure_runs")
+            if prefix != "terminal" and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", prefix):
+                self.report_aliases.append(re.compile(re.escape(prefix), re.IGNORECASE))
+
+    def display_text(self, value):
+        def replacement(match):
+            text = match.group()
+            return "TERMINAL" if text.isupper() else "Terminal" if text[0].isupper() else "terminal"
+        for pattern in self.report_aliases:
+            value = pattern.sub(replacement, value)
+        return value
 
     def refresh(self):
         if time.monotonic() - self.updated < 30 and self.entries:
@@ -132,7 +149,7 @@ class Library:
                 title = " / ".join(path.parent.relative_to(base).parts)
                 if path.name != "report.json" and path.name != "report.html":
                     title += " / " + path.stem.replace("_", " ")
-                entries[key] = dict(id=key, title=title.replace("_", " "), category="Saved reports",
+                entries[key] = dict(id=key, title=self.display_text(title.replace("_", " ")), category="Saved reports",
                                     format=path.suffix[1:], path=path)
         self.entries, self.updated = entries, time.monotonic()
 
@@ -149,4 +166,4 @@ class Library:
         path = entry["path"]
         if path.stat().st_size > 8_000_000:
             raise ValueError("This report is too large to preview")
-        return entry, path.read_bytes()
+        return entry, self.display_text(path.read_text(encoding="utf-8-sig")).encode("utf-8")

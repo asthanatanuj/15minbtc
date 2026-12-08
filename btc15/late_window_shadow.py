@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from scipy.special import ndtr
 
-from .bucko_backtest import BUDGET, entry_fee, size_contracts
+from .terminal_backtest import BUDGET, entry_fee, size_contracts
 from .data import KALSHI_BASE, PublicClient, market_window
 from .model import write_json
 from .paper import Book, parse_book

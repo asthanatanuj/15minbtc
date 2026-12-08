@@ -3,6 +3,6 @@
   "private": true,
   "version": "1.0.0",
   "description": "Optional JavaScript regression test tools for the local BTC Workspace",
-  "scripts": {"test": "node --test tests/handoff.test.cjs tests/bucko_terminal.test.cjs", "check": "node --check btcdesk/web/app.js"},
+  "scripts": {"test": "node --test tests/handoff.test.cjs tests/terminal_chart.test.cjs", "check": "node --check btcdesk/web/app.js"},
   "devDependencies": {"jsdom": "31.0.1"}
 }

@@ -51,7 +51,7 @@ class ForecastFreshnessTests(unittest.TestCase):
             self.assertEqual(read_rows(path, "SELECT value FROM evidence"), [{"value": "original"}])
 
     def test_chart_resume_only_reads_bounded_tail_after_long_absence(self):
-        from btc15.bucko_chart import LiveTradeFeed
+        from btc15.terminal_chart import LiveTradeFeed
         from btc15.research_store import ResearchStore
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -151,14 +151,14 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertFalse(self.runtime.chart()["options"]["show_c_signals"])
         self.assertFalse(self.runtime.chart()["options"]["require_bias_alignment"])
         self.assertEqual(self.runtime.chart_feed.snapshot.call_count, 12)
-        # Native Bucko polling must not alternate between fresh and cached data
+        # Native Terminal polling must not alternate between fresh and cached data
         # when rendering takes part of the original 1.5-second poll interval.
         self.request("/api/state?tf=10")
         self.assertEqual(self.runtime.chart_feed.snapshot.call_count, 13)
 
-    def test_terminal_returns_exact_bucko_calculations_including_grade_c(self):
-        from tests.test_bucko_chart import _buckets_from_ticks
-        from btc15.bucko_chart import compute_bucko_chart_state
+    def test_terminal_returns_exact_terminal_calculations_including_grade_c(self):
+        from tests.test_terminal_chart import _buckets_from_ticks
+        from btc15.terminal_chart import compute_terminal_chart_state
         base = 1796000000
         prices = {72: 60075., 73: 60030., 80: 60050., 81: 60025., 84: 60048.,
                   85: 60025., 96: 60062., 97: 60068.}
@@ -166,10 +166,10 @@ class WorkspaceHTTPTests(unittest.TestCase):
                                        .8 if i == 96 else .2 if i == 97 else .05, "buy") for i in range(99)])
         self.runtime.demo = False
         self.runtime.chart_feed = Mock()
-        self.runtime.chart_feed.snapshot.side_effect = lambda **kwargs: compute_bucko_chart_state(
+        self.runtime.chart_feed.snapshot.side_effect = lambda **kwargs: compute_terminal_chart_state(
             buckets, now_ts=base+990, **kwargs)
         for show_c, bias in ((0, 0), (1, 0), (1, 1)):
-            expected = compute_bucko_chart_state(buckets, tf_seconds=10, show_c_signals=bool(show_c),
+            expected = compute_terminal_chart_state(buckets, tf_seconds=10, show_c_signals=bool(show_c),
                                                  require_bias_alignment=bool(bias), now_ts=base+990)
             status, result, _ = self.request(f"/api/state?tf=10&show_c={show_c}&bias={bias}")
             self.assertEqual(status, 200)
@@ -266,6 +266,19 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertNotIn("allow-scripts", headers["Content-Security-Policy"])
         self.assertEqual(self.request("/api/document?id=../../config.json")[0], 400)
         self.assertEqual(self.request("/../config.json")[0], 404)
+
+    def test_archived_report_labels_use_current_terminology_without_rewriting_sources(self):
+        folder = self.source / "artifacts/retired_pressure_runs/example"
+        folder.mkdir(parents=True)
+        original = '{"name":"RETIRED research", "file":"retired_pressure_runs/example"}'
+        (folder / "report.json").write_text(original)
+        library = Library(ROOT, self.source)
+        entry = next(e for e in library.list() if e["category"] == "Saved reports")
+        self.assertNotIn("retired", entry["title"].lower())
+        _, content = library.get(entry["id"])
+        self.assertNotIn(b"retired", content.lower())
+        self.assertIn(b"TERMINAL research", content)
+        self.assertEqual((folder / "report.json").read_text(), original)
 
 
 class HourlyIntegrationTests(unittest.TestCase):

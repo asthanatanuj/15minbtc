@@ -30,8 +30,8 @@ import joblib
 import numpy as np
 import requests
 
-from .bucko_backtest import entry_fee
-from .bucko_pressure import (
+from .terminal_backtest import entry_fee
+from .terminal_pressure import (
     CLASSES,
     TerminalState,
     class_metrics,
@@ -48,7 +48,7 @@ from .bucko_pressure import (
     trade_simulation,
     write_json,
 )
-from .bucko_pressure_audit import paired_day_interval
+from .terminal_pressure_audit import paired_day_interval
 from .data import market_window
 from .tardis_coinbase import (
     BASELINE,
@@ -62,7 +62,7 @@ from .tardis_coinbase import (
 
 ROOT = Path(__file__).resolve().parents[1]
 MULTI_CACHE = ROOT / "data/external_multi"
-DEFAULT_RUN = ROOT / "artifacts/bucko_pressure_runs/20261204-multisource-v1"
+DEFAULT_RUN = ROOT / "artifacts/terminal_pressure_runs/20261204-multisource-v1"
 
 PQ_START = date(2026, 3, 5)
 PQ_END = date(2026, 4, 8)
@@ -713,7 +713,7 @@ def read_okx_day(day: date) -> tuple[dict, dict]:
 
 def rebuild_micro_multisource(day: date, trades: dict, book: dict, *, max_trade_idle_us: int = 5_000_000) -> "NumericSeries":
     """Causal 1s microstructure builder allowing contiguous id-verified quiet trade seconds."""
-    from .bucko_pressure import NumericSeries
+    from .terminal_pressure import NumericSeries
 
     begin = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
     sec = np.arange(begin, begin + 86400, dtype=np.float64)
@@ -790,7 +790,7 @@ def day_features_from_source(
     max_trade_idle_us: int = 5_000_000,
 ) -> dict:
     """Build exact 30s causal decision table and 60s spot targets matching `tardis_coinbase`."""
-    from .bucko_pressure import Series
+    from .terminal_pressure import Series
 
     started = time.time()
     micro = rebuild_micro_multisource(day, trades, book, max_trade_idle_us=max_trade_idle_us)
@@ -974,7 +974,7 @@ def _load_okx_binance_deribit_context() -> tuple[list[tuple[int, float, float]],
 
 def build_kalshi_contract_dataset(external_pre_oct_model: dict, names: list[str], selected: list[int]) -> dict:
     """Align real Oct 5 - Nov 23 Kalshi candlesticks + OKX L2 features + Coinbase 1m + funding/OI."""
-    from .bucko_chart import compute_contract_analytics
+    from .terminal_chart import compute_contract_analytics
 
     kdb = sqlite3.connect((MULTI_CACHE / "kalshi_candlesticks.sqlite3").resolve().as_uri() + "?mode=ro", uri=True)
     krows = kdb.execute(

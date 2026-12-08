@@ -1,7 +1,7 @@
-"""Offline read-only backtest of Bucko-style sub-minute scalping and closure checks.
+"""Offline read-only backtest of terminal sub-minute scalping and closure checks.
 
-Run from C:\\Users\\prate\\Desktop\\15minbtc on branch research/bucko-backtest:
-    .\\.venv\\Scripts\\python.exe -B -m btc15.bucko_backtest
+Run from C:\\Users\\prate\\Desktop\\15minbtc on branch research/terminal-backtest:
+    .\\.venv\\Scripts\\python.exe -B -m btc15.terminal_backtest
 
 Strictly read-only on all local SQLite databases (?mode=ro).
 Never modifies config.json, trial artifacts, live collectors, or btc15/resale_ui.py.
@@ -317,7 +317,7 @@ def _causal_1m_regimes(bars_10s: list[dict]) -> dict[int, dict]:
     return out
 
 
-def detect_bucko_signals(
+def detect_terminal_signals(
     bars_10s: list[dict],
     bars_15s: list[dict] | None = None,
     *,
@@ -327,7 +327,7 @@ def detect_bucko_signals(
     min_efficiency_3m: float = 0.15,
     require_weakened_zone: bool = False,
 ) -> list[dict]:
-    """Generate causal Bucko-style 10s zone-break + continuation + flow + chop-gate signals."""
+    """Generate causal terminal 10s zone-break + continuation + flow + chop-gate signals."""
     signals: list[dict] = []
     if len(bars_10s) < 95:
         return signals
@@ -1163,8 +1163,8 @@ def main() -> int:
 
     try:
         bars_10s, bars_15s, r_meta = build_subminute_bars_from_trades(r_conn)
-        signals_all = detect_bucko_signals(bars_10s, bars_15s, require_weakened_zone=False)
-        signals_weakened = detect_bucko_signals(bars_10s, bars_15s, require_weakened_zone=True)
+        signals_all = detect_terminal_signals(bars_10s, bars_15s, require_weakened_zone=False)
+        signals_weakened = detect_terminal_signals(bars_10s, bars_15s, require_weakened_zone=True)
         quotes, l_meta = load_quotes_by_ticker(l_conn)
         official_markets = load_official_markets(l_conn, h_conn)
 
@@ -1224,7 +1224,7 @@ def main() -> int:
         "protected_files_unchanged": True,
         "protected_sha256": after,
     }
-    print("=== BUCKO BACKTEST GATE TABLE ===")
+    print("=== TERMINAL BACKTEST GATE TABLE ===")
     print(_format_gate_table(results))
     print("\n=== FULL JSON REPORT ===")
     print(json.dumps(payload, indent=2))

@@ -1,7 +1,7 @@
-"""Present the original Bucko terminal with a theme, not a second implementation.
+"""Present the original Live terminal with a theme, not a second implementation.
 
 The source HTML, renderer, panels, thresholds and interactions all come from
-btc15.bucko_chart. Only colors, CSS and CSP-compatible event binding change.
+btc15.terminal_chart. Only colors, CSS and CSP-compatible event binding change.
 """
 
 from functools import lru_cache
@@ -29,13 +29,13 @@ CHART_COLORS = {
 
 @lru_cache(maxsize=1)
 def terminal_assets():
-    from btc15.bucko_chart import CHART_HTML
+    from btc15.terminal_chart import CHART_HTML
 
     css = re.search(r"<style>(.*?)</style>", CHART_HTML, re.S).group(1)
     script = re.search(r"<script>(.*?)</script>", CHART_HTML, re.S).group(1)
     html = re.sub(r"<style>.*?</style>", '<link rel="stylesheet" href="/terminal.css">', CHART_HTML, flags=re.S)
     html = re.sub(r"<script>.*?</script>", '<script src="/terminal.js" defer></script>', html, flags=re.S)
-    html = html.replace('<canvas id="chart">', '<canvas id="chart" tabindex="0" role="img" aria-label="Bucko live candles with A, B and optional C signals, supply and demand, rejection zones, fair-value gaps and strike">')
+    html = html.replace('<canvas id="chart">', '<canvas id="chart" tabindex="0" role="img" aria-label="Terminal live candles with A, B and optional C signals, supply and demand, rejection zones, fair-value gaps and strike">')
     bindings = []
 
     def bind(match):
@@ -44,7 +44,7 @@ def terminal_assets():
         if identifier:
             element_id = identifier.group(1)
         else:
-            element_id = f"bucko-action-{len(bindings)}"
+            element_id = f"terminal-action-{len(bindings)}"
             prefix += f' id="{element_id}"'
         bindings.append(f'document.getElementById("{element_id}").addEventListener("{event[2:]}", () => {{ {code}; }});')
         return prefix
@@ -74,7 +74,7 @@ window.addEventListener('message', event => {
       event.data?.type === 'btc-workspace-theme') setWorkspaceTheme(event.data.theme);
 });
 function fitWorkspaceFrame() {
-  if (window.parent !== window) window.parent.postMessage({type:'btc-bucko-size',
+  if (window.parent !== window) window.parent.postMessage({type:'btc-terminal-size',
     stacked:innerWidth <= 650, height:document.body.scrollHeight}, location.origin);
 }
 const legend = document.createElement('div');

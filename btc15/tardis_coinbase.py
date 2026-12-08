@@ -19,8 +19,8 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "data/external_tardis_coinbase"
-BASELINE = ROOT / "artifacts/bucko_pressure_runs/20261204-pressure-v1"
-DEFAULT_RUNS_ROOT = ROOT / "artifacts/bucko_pressure_runs"
+BASELINE = ROOT / "artifacts/terminal_pressure_runs/20261204-pressure-v1"
+DEFAULT_RUNS_ROOT = ROOT / "artifacts/terminal_pressure_runs"
 RUN = DEFAULT_RUNS_ROOT / "20261204-tardis-v1"
 DATA_TYPES = ("trades", "book_snapshot_25")
 RANGE_BYTES = 8 * 1024 * 1024
@@ -391,7 +391,7 @@ def read_book(path):
 def rebuild_micro(day, trades, book):
     """Recreate shared microstructure fields; no historical broker data invented."""
     import numpy as np
-    from .bucko_pressure import NumericSeries
+    from .terminal_pressure import NumericSeries
     begin = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
     sec = np.arange(begin, begin + 86400, dtype=np.float64)
     now = (sec * 1e6).astype(np.int64)
@@ -565,7 +565,7 @@ def complete_prefix(day):
 
 def day_features(day, feature_names):
     import numpy as np
-    from .bucko_pressure import NumericSeries, Series, TerminalState, context_features, make_bars
+    from .terminal_pressure import NumericSeries, Series, TerminalState, context_features, make_bars
     started = time.time()
     trades = read_trades(sample_path(day, "trades"))
     book_path = sample_path(day, "book_snapshot_25")
@@ -685,10 +685,10 @@ def train_models(run_dir: Path | str | None = None):
     from scipy.special import softmax
     from sklearn.metrics import log_loss
     from threadpoolctl import threadpool_limits
-    from .bucko_pressure import (class_metrics, class_probabilities, classifier, early_alarms,
+    from .terminal_pressure import (class_metrics, class_probabilities, classifier, early_alarms,
                                 fit_estimator, group_weights, hashes, regression_metrics,
                                 regressor, trade_simulation)
-    from .bucko_pressure_audit import paired_day_interval
+    from .terminal_pressure_audit import paired_day_interval
     target_run = resolve_run_dir(run_dir)
     if (target_run / "report.json").exists():
         raise RuntimeError(f"Frozen run already scored at {target_run}; pass a new --run directory rather than refitting")

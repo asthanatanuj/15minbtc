@@ -55,7 +55,7 @@ class Runtime:
 
     def _chart_start(self):
         try:
-            from btc15.bucko_chart import LiveTradeFeed
+            from btc15.terminal_chart import LiveTradeFeed
             from btc15.manual_paper import KalshiFastBookFeed
             # The app checkout contains no inherited credentials. Public REST works
             # without account access; the original collector keeps its own feeds.

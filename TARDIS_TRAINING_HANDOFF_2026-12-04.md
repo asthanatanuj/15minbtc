@@ -29,11 +29,11 @@ The original experiment and a subsequent partial retraining did not demonstrate 
 Paths in this section are relative to the project root.
 
 - btc15/tardis_coinbase.py: downloads, archive parsing, feature reconstruction, retraining, reporting.
-- btc15/bucko_pressure.py: original causal terminal replay, features, estimators, metrics, and trading simulation.
-- btc15/bucko_pressure_audit.py: verification and interpretation of accounting.
-- tests/test_tardis_coinbase.py and tests/test_bucko_pressure.py: related tests.
-- artifacts/bucko_pressure_runs/20261204-pressure-v1/: original baseline, including dataset.joblib, models.joblib, protocol.json, report.json, results.txt, and verification.json.
-- artifacts/bucko_pressure_runs/20261204-tardis-v1/: already-scored partial archive retraining, trained models, protocol, report, results, predictions, and verification.
+- btc15/terminal_pressure.py: original causal terminal replay, features, estimators, metrics, and trading simulation.
+- btc15/terminal_pressure_audit.py: verification and interpretation of accounting.
+- tests/test_tardis_coinbase.py and tests/test_terminal_pressure.py: related tests.
+- artifacts/terminal_pressure_runs/20261204-pressure-v1/: original baseline, including dataset.joblib, models.joblib, protocol.json, report.json, results.txt, and verification.json.
+- artifacts/terminal_pressure_runs/20261204-tardis-v1/: already-scored partial archive retraining, trained models, protocol, report, results, predictions, and verification.
 - data/external_tardis_coinbase/: raw downloads, metadata, partial files, compact features, manifest.json, and transfer_limit.json.
 - data/research_tools/tardis_runtime/: isolated Polars 2.2.0 installation. numerical_runtime() loads it and limits threads. Do not reinstall just because an ordinary import outside that helper fails.
 
@@ -190,7 +190,7 @@ This did not demonstrate an edge. Do not repeat the unchanged partial fit or tun
 
 Existing unrelated manual-paper-desk changes include:
 
-- btc15/bucko_chart.py
+- btc15/terminal_chart.py
 - btc15/manual_paper.py
 - tests/test_manual_paper.py
 
@@ -211,7 +211,7 @@ Pressure research files are also untracked. Untracked does not mean disposable. 
 
 Run from the project root.
 
-    & "C:\Users\prate\Desktop\15minbtc\.venv\Scripts\python.exe" -B -m unittest tests.test_tardis_coinbase tests.test_bucko_pressure
+    & "C:\Users\prate\Desktop\15minbtc\.venv\Scripts\python.exe" -B -m unittest tests.test_tardis_coinbase tests.test_terminal_pressure
 
 Existing stage commands, only after resolving access and output-directory issues:
 

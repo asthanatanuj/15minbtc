@@ -69,13 +69,13 @@ function applyTheme(theme) {
   drawCharts();
 }
 function syncTerminalTheme() {
-  $('bucko-terminal')?.contentWindow?.postMessage({type:'btc-workspace-theme',
+  $('live-terminal')?.contentWindow?.postMessage({type:'btc-workspace-theme',
     theme:document.body.classList.contains('dark')?'dark':'light'},location.origin);
 }
-$('bucko-terminal').addEventListener('load',syncTerminalTheme);
+$('live-terminal').addEventListener('load',syncTerminalTheme);
 window.addEventListener('message',event=>{
-  const frame=$('bucko-terminal');
-  if(event.source!==frame.contentWindow||event.origin!==location.origin||event.data?.type!=='btc-bucko-size')return;
+  const frame=$('live-terminal');
+  if(event.source!==frame.contentWindow||event.origin!==location.origin||event.data?.type!=='btc-terminal-size')return;
   if(event.data.stacked&&Number.isFinite(event.data.height))frame.style.height=`${Math.max(600,Math.min(12000,event.data.height))}px`;
   else frame.style.height='';
 });

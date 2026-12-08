@@ -4,10 +4,10 @@ import tempfile
 import time
 import unittest
 
-from btc15.bucko_backtest import build_10s_bars_from_ticks
-from btc15.bucko_chart import (
+from btc15.terminal_backtest import build_10s_bars_from_ticks
+from btc15.terminal_chart import (
     LiveTradeFeed,
-    compute_bucko_chart_state,
+    compute_terminal_chart_state,
     compute_contract_analytics,
     utc_session_info,
 )
@@ -39,7 +39,7 @@ def _buckets_from_ticks(ticks):
     return buckets
 
 
-class BuckoChartTests(unittest.TestCase):
+class TerminalChartTests(unittest.TestCase):
     def test_zones_weaken_on_retest_and_oracle_computes_4tf(self):
         base = 1796000000
         ticks = []
@@ -63,7 +63,7 @@ class BuckoChartTests(unittest.TestCase):
                 sz = 0.2
             ticks.append((t, px, sz, "buy"))
         buckets = _buckets_from_ticks(ticks)
-        state = compute_bucko_chart_state(buckets, tf_seconds=10, show_c_signals=True)
+        state = compute_terminal_chart_state(buckets, tf_seconds=10, show_c_signals=True)
         self.assertEqual(state["tf_seconds"], 10)
         self.assertGreater(len(state["bars"]), 0)
         self.assertIn("15s", state["oracle"]["tf"])
@@ -89,7 +89,7 @@ class BuckoChartTests(unittest.TestCase):
             elif i == 93:
                 px = 60015.0
             ticks.append((t, px, 0.1, "buy"))
-        state = compute_bucko_chart_state(_buckets_from_ticks(ticks), tf_seconds=10)
+        state = compute_terminal_chart_state(_buckets_from_ticks(ticks), tf_seconds=10)
         weakened_supply = [z for z in state["supply_zones"] if z["level"] == 60040.0]
         self.assertEqual(len(weakened_supply), 1)
         self.assertGreaterEqual(weakened_supply[0]["touches"], 1)
@@ -114,7 +114,7 @@ class BuckoChartTests(unittest.TestCase):
             elif i == 240:
                 px = 60015.0
             ticks.append((t, px, 0.1, "buy"))
-        state = compute_bucko_chart_state(_buckets_from_ticks(ticks), tf_seconds=10)
+        state = compute_terminal_chart_state(_buckets_from_ticks(ticks), tf_seconds=10)
         levels = [z["level"] for z in state["supply_zones"]]
         self.assertNotIn(60080.0, levels)  # pruned as stale (>1800s untouched)
         self.assertNotIn(60040.0, levels)  # merged into stronger 60045.0
@@ -137,7 +137,7 @@ class BuckoChartTests(unittest.TestCase):
                 ticks.append((t + 2.0, 60012.0, 0.1, "sell"))
             else:
                 ticks.append((t, 60000.0 + (i % 3), 0.1, "buy"))
-        state = compute_bucko_chart_state(_buckets_from_ticks(ticks), tf_seconds=5)
+        state = compute_terminal_chart_state(_buckets_from_ticks(ticks), tf_seconds=5)
         self.assertEqual(state["tf_seconds"], 5)
         self.assertEqual(state["bars"][1]["ts"] - state["bars"][0]["ts"], 5)
         rej = [z for z in state["supply_zones"] if z["level"] == 60024.0]
@@ -173,9 +173,9 @@ class BuckoChartTests(unittest.TestCase):
             ticks.append((t, px, sz, "buy"))
         buckets = _buckets_from_ticks(ticks)
         # Hidden when show_c_signals=False; visible & marked fresh_zone_blocked when True
-        state_no_c = compute_bucko_chart_state(buckets, tf_seconds=10, show_c_signals=False)
+        state_no_c = compute_terminal_chart_state(buckets, tf_seconds=10, show_c_signals=False)
         self.assertEqual([s for s in state_no_c["signals"] if s["grade"] in ("A", "B")], [])
-        state_c = compute_bucko_chart_state(buckets, tf_seconds=10, show_c_signals=True)
+        state_c = compute_terminal_chart_state(buckets, tf_seconds=10, show_c_signals=True)
         self.assertTrue(len(state_c["signals"]) >= 1)
         last_sig = state_c["signals"][-1]
         self.assertEqual(last_sig["grade"], "C")
@@ -230,7 +230,7 @@ class BuckoChartTests(unittest.TestCase):
         ticks = [(base + i * 10 + 1.0, 60000.0 + (i % 3), 0.1, "buy") for i in range(96)]
         buckets = _buckets_from_ticks(ticks)
         now = base + 10_000.0  # >100m stale
-        st = compute_bucko_chart_state(
+        st = compute_terminal_chart_state(
             buckets,
             tf_seconds=10,
             now_ts=now,
@@ -251,7 +251,7 @@ class BuckoChartTests(unittest.TestCase):
         self.assertNotIn("fair_yes_c", st["analytics"])
 
         # With fresh micro_spot (fallback), analytics computes fair_yes_c without using stale BRTI
-        st_fb = compute_bucko_chart_state(
+        st_fb = compute_terminal_chart_state(
             buckets,
             tf_seconds=10,
             now_ts=now,

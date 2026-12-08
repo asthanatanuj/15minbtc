@@ -5,11 +5,11 @@ import sqlite3
 import tempfile
 import unittest
 
-from btc15.bucko_backtest import (
+from btc15.terminal_backtest import (
     _causal_brti_integral,
     audit_legacy_ledger,
     build_10s_bars_from_ticks,
-    detect_bucko_signals,
+    detect_terminal_signals,
     entry_fee,
     exit_fee,
     replay_limit_scalp,
@@ -19,7 +19,7 @@ from btc15.fees import GOLD, fee_total
 import numpy as np
 
 
-class BuckoBacktestTests(unittest.TestCase):
+class TerminalBacktestTests(unittest.TestCase):
     def test_fee_schedules_and_decimal_cent_rounding(self):
         self.assertEqual(entry_fee(Decimal("0.50"), 100, "kalshi_direct"), Decimal("1.75"))
         self.assertEqual(entry_fee(Decimal("0.50"), 1, "kalshi_direct"), Decimal("0.02"))
@@ -67,7 +67,7 @@ class BuckoBacktestTests(unittest.TestCase):
 
     def test_signal_causality_no_future_leakage(self):
         bars10, bars15 = self._synthetic_breakout_bars()
-        sigs_before = detect_bucko_signals(bars10, bars15)
+        sigs_before = detect_terminal_signals(bars10, bars15)
         self.assertEqual(len(sigs_before), 1)
         sig_ts = sigs_before[0]["ts"]
         self.assertEqual(sigs_before[0]["side"], "YES")
@@ -78,7 +78,7 @@ class BuckoBacktestTests(unittest.TestCase):
             if b["close_ts"] > sig_ts:
                 b["close"] = 50000.0
                 b["low"] = 49000.0
-        sigs_after = detect_bucko_signals(mutated10, bars15)
+        sigs_after = detect_terminal_signals(mutated10, bars15)
         self.assertEqual([s for s in sigs_after if s["ts"] <= sig_ts], sigs_before)
 
     def test_continuation_and_room_gates_block_bad_entries(self):
@@ -86,14 +86,14 @@ class BuckoBacktestTests(unittest.TestCase):
         # Break continuation gate: bar 92 reverses below bar 91 close.
         no_cont = [dict(b) for b in bars10]
         no_cont[92]["close"] = 60065.0
-        self.assertEqual(detect_bucko_signals(no_cont, bars15), [])
+        self.assertEqual(detect_terminal_signals(no_cont, bars15), [])
 
         # Add tight overhead supply zone within $10 above breakout close -> room gate blocks.
         trapped = [dict(b) for b in bars10]
         trapped[84]["high"] = 60078.0
         trapped[83]["high"] = 60040.0
         trapped[85]["high"] = 60040.0
-        self.assertEqual(detect_bucko_signals(trapped, bars15, min_room_usd=15.0), [])
+        self.assertEqual(detect_terminal_signals(trapped, bars15, min_room_usd=15.0), [])
 
     def test_replay_uses_official_settlement_and_maker_zero_fee(self):
         base = 1796000000.0

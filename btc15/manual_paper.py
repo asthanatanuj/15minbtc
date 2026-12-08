@@ -23,7 +23,7 @@ from typing import Callable, Optional
 import websocket
 
 from .brti import BrtiClient, WS as KALSHI_WS_URL
-from .bucko_backtest import entry_fee
+from .terminal_backtest import entry_fee
 from .data import PublicClient, market_window, timestamp as parse_iso_ts
 from .paper import Book, parse_book
 
@@ -1148,7 +1148,7 @@ PAPER_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Bucko BTC15 — Live Chart + Paper Desk</title>
+<title>Terminal BTC15 — Live Chart + Paper Desk</title>
 <style>
   :root {
     --bg: #0b0e14;
@@ -1367,7 +1367,7 @@ PAPER_HTML = """<!doctype html>
 <body>
 <div class="topbar">
   <div class="brand">
-    <h1>Bucko BTC15 + Paper Desk</h1>
+    <h1>Terminal BTC15 + Paper Desk</h1>
     <a class="nav-pill" href="/">Chart Terminal (/)</a>
     <span class="badge" id="sessionBadge">-- UTC</span>
     <span class="badge" id="feedBadge"><span class="dot amber" id="feedDot"></span><span id="feedText">Connecting Kalshi...</span></span>
@@ -1392,7 +1392,7 @@ PAPER_HTML = """<!doctype html>
 </div>
 
 <div class="workspace">
-  <!-- Left: Interactive Bucko Chart -->
+  <!-- Left: Interactive Terminal Chart -->
   <div class="card">
     <div class="card-hd">
       <div class="tf-group">

@@ -1,6 +1,6 @@
-"""Reproduce frozen Bucko-pressure scores and check simulation accounting.
+"""Reproduce frozen Terminal-pressure scores and check simulation accounting.
 
-python -B -m btc15.bucko_pressure_audit --run <directory>
+python -B -m btc15.terminal_pressure_audit --run <directory>
 No fitting or live state changes. Writes an audit only inside the research run.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ import joblib
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-from .bucko_pressure import (
+from .terminal_pressure import (
     CONTRACT_HORIZON, PURGE, ROOT, SPOT_HORIZON, TEST_START, VALIDATION_START,
     class_metrics, class_probabilities, hashes, trade_simulation, write_json,
 )
@@ -138,7 +138,7 @@ def audit(root, directory):
     full = report["contract"]["terminal_pressure"]["historical_test"]
     test = result["cohort"]["historical_test"]
     summary = [
-        "BTC15 BUCKO TERMINAL MODEL RESULTS",
+        "BTC15 TERMINAL TERMINAL MODEL RESULTS",
         "",
         "Conclusion: this experiment did not demonstrate useful early movement prediction",
         "or a profitable contract-trading rule. Models remain isolated research artifacts.",

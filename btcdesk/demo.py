@@ -5,7 +5,7 @@ import time
 
 
 def chart(feed, tf, *, show_c_signals=False, require_bias_alignment=False):
-    from btc15.bucko_chart import compute_bucko_chart_state
+    from btc15.terminal_chart import compute_terminal_chart_state
     now = time.time()
     end = int(now // 5) * 5
     buckets = {}
@@ -17,7 +17,7 @@ def chart(feed, tf, *, show_c_signals=False, require_bias_alignment=False):
         sell = 75000 * (1.1 + 0.6 * math.cos(i / 11))
         buckets[t] = [p, max(p, q) + 3, min(p, q) - 3, q, buy, sell, 42]
     quote = feed.current_quote()
-    return compute_bucko_chart_state(buckets, tf_seconds=tf, now_ts=now,
+    return compute_terminal_chart_state(buckets, tf_seconds=tf, now_ts=now,
         show_c_signals=show_c_signals, require_bias_alignment=require_bias_alignment,
         market_context={**quote, "micro_spot": q, "candles_source": "synthetic_demo", "brti_stale": True})
 

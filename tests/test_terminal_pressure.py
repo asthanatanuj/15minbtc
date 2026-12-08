@@ -3,8 +3,8 @@ import unittest
 
 import numpy as np
 
-from btc15.bucko_chart import compute_bucko_chart_state
-from btc15.bucko_pressure import (
+from btc15.terminal_chart import compute_terminal_chart_state
+from btc15.terminal_pressure import (
     PURGE, TEST_START, VALIDATION_START, QuoteBook, Series, TerminalState,
     class_probabilities, classifier, feature_indices, fit_estimator,
     group_weights, make_bars, partition, regressor, trade_simulation,
@@ -28,7 +28,7 @@ def quote(at, yes_bid=.39, yes_ask=.40):
                 no_bid=1 - yes_ask, no_ask=1 - yes_bid)
 
 
-class BuckoPressureTests(unittest.TestCase):
+class TerminalPressureTests(unittest.TestCase):
     def test_receipt_and_event_times_both_precede_decision(self):
         rows = [
             dict(event_at=5, available_at=5, payload={}),
@@ -64,7 +64,7 @@ class BuckoPressureTests(unittest.TestCase):
                 state = TerminalState(tf)
                 for b in bars[tf]:
                     state.push(b, bars[15], times15)
-                chart = compute_bucko_chart_state(buckets, tf_seconds=tf, max_bars=3000,
+                chart = compute_terminal_chart_state(buckets, tf_seconds=tf, max_bars=3000,
                                                  show_c_signals=True, now_ts=end)
                 oracle = chart["oracle"]
                 self.assertEqual(state.oracle["mtf"], oracle["mtf_sum"])

@@ -1,8 +1,8 @@
 # BTC15 Profitability Investigation & Strategy Report
 
-**Date:** December 3, 2026 (Pacific Time)  
-**Git Branch:** `research/bucko-backtest`  
-**Scripts & Tests:** [btc15/bucko_backtest.py](file:///C:/Users/prate/Desktop/15minbtc/btc15/bucko_backtest.py), [btc15/profitability_audit_2026_12_03.py](file:///C:/Users/prate/Desktop/15minbtc/btc15/profitability_audit_2026_12_03.py), [tests/test_bucko_backtest.py](file:///C:/Users/prate/Desktop/15minbtc/tests/test_bucko_backtest.py), [tests/test_profitability_audit.py](file:///C:/Users/prate/Desktop/15minbtc/tests/test_profitability_audit.py)  
+**Date:** December 3, 2026 (Pacific Time)
+**Source research snapshot:** `5a79492`
+**Scripts & Tests:** [btc15/terminal_backtest.py](file:///C:/Users/prate/Desktop/15minbtc/btc15/terminal_backtest.py), [btc15/profitability_audit_2026_12_03.py](file:///C:/Users/prate/Desktop/15minbtc/btc15/profitability_audit_2026_12_03.py), [tests/test_terminal_backtest.py](file:///C:/Users/prate/Desktop/15minbtc/tests/test_terminal_backtest.py), [tests/test_profitability_audit.py](file:///C:/Users/prate/Desktop/15minbtc/tests/test_profitability_audit.py)
 **Scope:** Strictly offline, read-only (`?mode=ro`) evaluation against recorded Coinbase trades/BRTI/microstructure (`data/research.sqlite3`), Kalshi quotes/outcomes (`data/lead.sqlite3`, `data/history.sqlite3`), legacy paper ledger (`data/paper.sqlite3`), and the running settlement trial (`data/uncertainty_trials.sqlite3`). Protected files (`config.json`, `artifacts/uncertainty_trial.json`, `artifacts/uncertainty/model.json`, `artifacts/index_queue/model.json`) and live collectors were not modified.
 
 ---
@@ -10,7 +10,7 @@
 ## 1. Executive Summary
 
 1. **Every short-horizon scalping and early/mid-window strategy tested lost money net of costs:**
-   - **Bucko-style 10s breakout scalping (`+8¢..+15¢` resting limit exits, 147 trades, 9 UTC days):** Lost **`-$212.98` to `-$298.21`** across all venues (`65.3%–73.5%` win rate; unfilled limits settled mostly at `$0` for `-$9.80` average loss vs. `+$0.78–+$2.86` average win).
+   - **terminal 10s breakout scalping (`+8¢..+15¢` resting limit exits, 147 trades, 9 UTC days):** Lost **`-$212.98` to `-$298.21`** across all venues (`65.3%–73.5%` win rate; unfilled limits settled mostly at `$0` for `-$9.80` average loss vs. `+$0.78–+$2.86` average win).
    - **Coinbase microstructure impulse scalping (`flow_imbalance`, `book_imbalance_10`, `return_10s_bps`, 221 trades):** Lost **`-$335.46` to `-$383.66`** even with a 2-second delay and `$0` maker limit exits.
    - **Static `$0`-fee maker passive bidding (`prob - margin`):** Positive in the first chronological half (`H1`) but collapsed in `H2` (`-$52.13` to `-$218.46`) from adverse selection on stale resting quotes.
    - **Legacy 270-trade paper ledger (`data/paper.sqlite3`):** Lost **`-$939.26`** (`-$608.37` gross before `$330.89` fees), concentrated in `>= 80¢` entries (`-$963.64` across 233 trades vs. `+$24.38` across 37 entries `< 80¢`).
@@ -35,9 +35,9 @@
 | Strategy / Dataset | Sample & Span | Win Rate | Net P&L | Ex-Largest Winner | Failure Mode |
 | --- | --- | ---: | ---: | ---: | --- |
 | Legacy Paper Ledger (`paper_orders`) | 270 trades (`>=80¢`: 233) | 82.6% | `-$939.26` | — | Pays `86.2¢` avg on `>=80¢` entries that win only `81.1%` of contracts (`-$608.37` gross, `$330.89` fees). |
-| Bucko 10s Breakout Scalp (`kalshi_direct`, `+12¢`) | 147 trades, 9 UTC days | 69.4% | `-$237.01` | `-$243.06` | `+12¢` limit fills win `+$2.00` avg; 30.6% unfilled scalps settle mostly at `$0` (`-$9.80` avg). |
-| Bucko 10s Breakout Scalp (`polymarket_us_api_promo`, `+12¢`) | 147 trades, 9 UTC days | 69.4% | `-$212.98` | `-$219.65` | Even 70%-rebated entry + `$0` maker exit cannot overcome sub-minute mean reversion. |
-| Bucko 10s Breakout Scalp (`robinhood_gold`, `+12¢`) | 147 trades, 9 UTC days | 69.4% | `-$285.63` | `-$290.02` | Double taker fees (`2¢/leg`) destroy thin scalp margins. |
+| Terminal 10s Breakout Scalp (`kalshi_direct`, `+12¢`) | 147 trades, 9 UTC days | 69.4% | `-$237.01` | `-$243.06` | `+12¢` limit fills win `+$2.00` avg; 30.6% unfilled scalps settle mostly at `$0` (`-$9.80` avg). |
+| Terminal 10s Breakout Scalp (`polymarket_us_api_promo`, `+12¢`) | 147 trades, 9 UTC days | 69.4% | `-$212.98` | `-$219.65` | Even 70%-rebated entry + `$0` maker exit cannot overcome sub-minute mean reversion. |
+| Terminal 10s Breakout Scalp (`robinhood_gold`, `+12¢`) | 147 trades, 9 UTC days | 69.4% | `-$285.63` | `-$290.02` | Double taker fees (`2¢/leg`) destroy thin scalp margins. |
 | Coinbase Micro Impulse Scalp (`kalshi_direct`, `+8¢`, `2s` delay) | 221 trades, 4 UTC days | 73.3% | `-$335.46` | `-$349.79` | Public Kalshi quotes reprice faster than 2s, or impulse reverses before `+8¢` bid fills. |
 | Static Maker Bid (`p >= 0.80`, `margin=4¢`, `60-600s`) | 406 trades, 8 UTC days | 80.5% | `+$44.99` | `+$41.87` | Fails chronological stability: `H1 = +$97.12`, **`H2 = -$52.13`** (adverse selection). |
 | Live Trial `baseline` (`d5_5` / `d15_5` / `d30_5`) | 43 / 34 / 23 trades | 53.5% / 47.1% / 56.5% | `-$223.30` total | — | 1-minute candle model cannot beat market pricing (`PROFITABILITY_REVIEW.md`). |
@@ -100,7 +100,7 @@ Evaluating `brti_avg` (`sd=1.000`, `confidence >= 80%`, `net_edge >= 3¢`, `ask 
 
 ## 5. Recommended Path to Live Profitability
 
-Do **not** deploy early/mid-contract scalping or Bucko breakout rules to live capital. Instead, follow a single-recipe prospective validation path around the **Final 30–90s BRTI Settlement-Average Strategy**:
+Do **not** deploy early/mid-contract scalping or Terminal breakout rules to live capital. Instead, follow a single-recipe prospective validation path around the **Final 30–90s BRTI Settlement-Average Strategy**:
 
 1. **Let `uncertainty-2026-11-30-v1` finish cleanly** through its fixed evaluation end (December 7, 2026, 8:30 PM PT).
 2. **Pre-register one concrete live-shadow candidate** (no further threshold tuning on these 682 historical markets):

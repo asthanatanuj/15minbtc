@@ -1,6 +1,6 @@
 # Welcome to BTC Workspace
 
-BTC Workspace brings the BTC15 research platform, Bucko chart terminal, manual paper desk, contract resale outlook, and BTC1H advisor into one local browser app.
+BTC Workspace brings the BTC15 research platform, Terminal chart terminal, manual paper desk, contract resale outlook, and BTC1H advisor into one local browser app.
 
 ## Open your workspace
 
@@ -17,7 +17,7 @@ In a linked Git worktree, the launcher automatically finds the original checkout
 | View | What you can do |
 | --- | --- |
 | Overview | Follow BTC spot, the latest current minute forecast, hourly direction, trade pressure, and data status. |
-| Live terminal | The complete original Bucko chart: 5/10/15-second candles, labeled A/B signals and optional C grades, FVGs, 15m-bias filtering, supply/demand and SR/DR rejection zones, contract/BRTI analytics, four-timeframe alignment, 15/30/60s pressure, chop gate and zone room. Wheel to zoom, drag to pan, and select Follow Live to reset. Contract resale research remains below the chart. |
+| Live terminal | The complete original Terminal chart: 5/10/15-second candles, labeled A/B signals and optional C grades, FVGs, 15m-bias filtering, supply/demand and SR/DR rejection zones, contract/BRTI analytics, four-timeframe alignment, 15/30/60s pressure, chop gate and zone room. Wheel to zoom, drag to pan, and select Follow Live to reset. Contract resale research remains below the chart. |
 | One-hour outlook | Read BTC direction to the hourly close and compare the current strike ladder with the frozen BTC1H model. |
 | Paper portfolio | Review a simulated purchase, sell an open position, add simulated funds, and export the complete order history. |
 | Research library | Search model guides and saved results, inspect structured JSON, preview HTML reports, and download originals. |
@@ -31,7 +31,7 @@ YES is an estimated settlement at or above the current target. NO is below. Mode
 
 The minute model predicts the current 15-minute contract's official settlement, which uses the settlement index and its averaging rules. Short-term chart signals describe confirmed market structure. The resale model predicts contract selling-bid direction. The hourly advisor separately estimates BTC direction and each hourly strike's settlement probability.
 
-Live Terminal uses the original Bucko renderer, controls, panels, and calculation engine, with presentation overrides for the workspace themes. S/D mark supply/demand; SR/DR mark wick-rejection zones. Zone labels retain touch counts, origins, full high/low bands, and weakened-zone stroke styles. The original high-theta/stretch, expensive-ask, fresh-zone-block and stale-feed warnings, fair-vs-ask comparisons, and +10c/+15c limit-exit guide are retained. Show C Signals and Require 15m Bias are independent filters. The chart starts with 85 visible candles and polls every 1.5 seconds, matching the standalone terminal.
+Live Terminal uses the original Terminal renderer, controls, panels, and calculation engine, with presentation overrides for the workspace themes. S/D mark supply/demand; SR/DR mark wick-rejection zones. Zone labels retain touch counts, origins, full high/low bands, and weakened-zone stroke styles. The original high-theta/stretch, expensive-ask, fresh-zone-block and stale-feed warnings, fair-vs-ask comparisons, and +10c/+15c limit-exit guide are retained. Show C Signals and Require 15m Bias are independent filters. The chart starts with 85 visible candles and polls every 1.5 seconds, matching the standalone terminal.
 
 An older frozen model can continue in research mode and is labeled in Workspace pulse. A current observation is not proof of model accuracy or trading profitability. The library retains the original experiments and findings.
 
@@ -81,7 +81,7 @@ These commands can download substantial history or fit models; inspect each comm
 
 The standalone chart, shadow recorder, and resale programs also remain available:
 
-    python -m btc15.bucko_chart
+    python -m btc15.terminal_chart
     python -m btc15.late_window_shadow
     python -m btc15.resale_ui
 
@@ -100,6 +100,6 @@ Pressure-model reconstruction and training modules are included as research tool
 
 ## Branch preservation
 
-Work was consolidated on codex/unified-btc-workspace in a separate linked checkout. The source branch tips were main at 7fc4d77, research/bucko-backtest at 5a79492, and 1hbtc at e5242d0. Both newer branches descend from the same BTC15 platform; the consolidation merges their histories. Copies of the existing uncommitted pressure-research modules and tests are included on the consolidated branch. The original working directory and its uncommitted files stay in place.
+Work was consolidated on codex/unified-btc-workspace in a separate linked checkout. The source branch tips were main at 7fc4d77, the source research snapshot at 5a79492, and 1hbtc at e5242d0. Both newer branches descend from the same BTC15 platform; the consolidation merges their histories. Copies of the existing uncommitted pressure-research modules and tests are included on the consolidated branch. The original working directory and its uncommitted files stay in place.
 
 The nine original uncommitted research files are also committed verbatim on codex/preserved-pressure-research, before integration changes. This snapshot was created with a separate Git index, leaving the original working tree and staging area untouched.

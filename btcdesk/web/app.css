@@ -8,14 +8,14 @@
 }
 .terminal-heading h1 { font-size: 28px; }
 .terminal-heading p { font-size: 12px; max-width: 300px; text-align: right; }
-.bucko-frame-wrap {
+.terminal-frame-wrap {
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
   background: var(--surface);
   box-shadow: var(--shadow);
 }
-#bucko-terminal {
+#live-terminal {
   display: block;
   width: 100%;
   height: calc(100dvh - 140px);
@@ -28,8 +28,8 @@
 @media (max-width: 720px) {
   .terminal-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
   .terminal-heading p { text-align: left; max-width: none; font-size: 11px; }
-  #bucko-terminal { height: 1100px; min-height: 0; }
-  .bucko-frame-wrap { border-radius: 9px; }
+  #live-terminal { height: 1100px; min-height: 0; }
+  .terminal-frame-wrap { border-radius: 9px; }
 }
 :root {
   color-scheme:light;

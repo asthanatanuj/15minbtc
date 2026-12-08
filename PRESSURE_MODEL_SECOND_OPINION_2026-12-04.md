@@ -10,7 +10,7 @@ The inventory below was measured from local databases around **December 4, 2026,
 
 ## User objective
 
-The project monitors Bitcoin and 15-minute binary prediction contracts. The user wants to identify movement earlier, ideally before contract prices fully reflect it. They noticed the Bucko-Style Live Terminal's additional indicators and asked whether a separate model could learn from pressure developing before a move.
+The project monitors Bitcoin and 15-minute binary prediction contracts. The user wants to identify movement earlier, ideally before contract prices fully reflect it. They noticed the Live Terminal's additional indicators and asked whether a separate model could learn from pressure developing before a move.
 
 Three outcomes need separate evaluation:
 
@@ -24,7 +24,7 @@ The working assessment from this discussion is that the recordings are sufficien
 
 ## What the terminal adds
 
-Main source: `btc15/bucko_chart.py`. Launcher: `run-bucko-chart.bat`.
+Main source: `btc15/terminal_chart.py`. Launcher: `run-terminal-chart.bat`.
 
 The terminal displays:
 
@@ -106,9 +106,9 @@ Source: `RESALE_MODEL.md`, with the run under `artifacts/contract_direction_runs
 
 Source: `artifacts/resale_enrichment_runs/20261202T041559218214Z/report.json`.
 
-**The tested Bucko breakout trading rules lost money after modeled costs.** The December 3 findings report losses of roughly **$213-$298** across scenarios using 147 simulated trades over nine UTC days. Those results concern a particular breakout/continuation strategy and exit policy. They are not a direct test of a dedicated model trained to recognize pressure before movement begins.
+**The tested Terminal breakout trading rules lost money after modeled costs.** The December 3 findings report losses of roughly **$213-$298** across scenarios using 147 simulated trades over nine UTC days. Those results concern a particular breakout/continuation strategy and exit policy. They are not a direct test of a dedicated model trained to recognize pressure before movement begins.
 
-Source: `PROFITABILITY_FINDINGS_2026-12-03.md`, `btc15/bucko_backtest.py`.
+Source: `PROFITABILITY_FINDINGS_2026-12-03.md`, `btc15/terminal_backtest.py`.
 
 The dates above have been examined in earlier research. A new historical split on those dates would remain development evidence. Newly recorded days would be needed for a genuinely prospective test.
 

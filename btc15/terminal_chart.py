@@ -1,4 +1,4 @@
-"""Free read-only Bucko-style live 10s/15s BTC charting dashboard.
+"""Free read-only terminal live 10s/15s BTC charting dashboard.
 
 Visualizes live Coinbase 10s/15s candlesticks, automated supply/demand swing zones
 with touch-count weakening (solid -> dashed), 3-candle FVGs, 4-timeframe alignment
@@ -28,7 +28,7 @@ import numpy as np
 import requests
 from scipy.special import ndtr
 
-from .bucko_backtest import _causal_brti_integral, _rollup_5s_buckets, open_ro_sqlite
+from .terminal_backtest import _causal_brti_integral, _rollup_5s_buckets, open_ro_sqlite
 from .settlement_research import average_moments
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -214,7 +214,7 @@ def _upsert_zone(
     return zones
 
 
-def compute_bucko_chart_state(
+def compute_terminal_chart_state(
     buckets_5s: dict[int, list],
     *,
     tf_seconds: int = 10,
@@ -757,7 +757,7 @@ class LiveTradeFeed:
         self._last_rest_poll_mono: float = 0.0
         self._candles_source: str = "coinbase_db"
         self._session = requests.Session()
-        self._session.headers.update({"User-Agent": "BTC15-bucko-chart/1.0"})
+        self._session.headers.update({"User-Agent": "BTC15-terminal-chart/1.0"})
         self.last_rowid: int = 0
         self.newest_db_ts: float = 0.0
         self.lock = threading.Lock()
@@ -1059,7 +1059,7 @@ class LiveTradeFeed:
         with self.lock:
             self.refresh()
             ctx = self._market_context()
-            return compute_bucko_chart_state(
+            return compute_terminal_chart_state(
                 self._merged_buckets(),
                 tf_seconds=tf_seconds,
                 show_c_signals=show_c_signals,
@@ -1074,7 +1074,7 @@ CHART_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BTC15 Bucko-Style Live Chart (Manual Research Tool)</title>
+<title>BTC15 Live Chart (Manual Research Tool)</title>
 <style>
   :root{--bg:#0b111a;--panel:#111a27;--border:#233247;--text:#e8f0fb;--muted:#8ea3bd;--green:#26a69a;--red:#ef5350;--gold:#f6c358;--cyan:#5ce1e6}
   *{box-sizing:border-box}
@@ -1106,7 +1106,7 @@ CHART_HTML = """<!doctype html>
 <body>
 <header>
   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-    <span class="title">BTC15 Bucko-Style Live Terminal</span>
+    <span class="title">BTC15 Live Terminal</span>
     <span id="hdr-price" style="font-weight:700">--</span>
     <span id="hdr-session" class="pill pill-ok">--</span>
     <span id="hdr-session-warn" class="pill pill-warn" style="display:none"></span>
@@ -1122,7 +1122,7 @@ CHART_HTML = """<!doctype html>
   </div>
 </header>
 <div class="warn" id="top-warn">
-  <b>Manual Research Chart Only (Never Places Orders):</b> Automated 5s/10s/15s Supply (red) &amp; Demand (green) zones (dashed = weakened, <b>SR/DR</b> = wick rejection &ge;2x body), FVGs, 4-TF alignment, dollar flow &amp; chop gate. Historical automated Bucko scalping tested net negative (STOP); visual aid only.
+  <b>Manual Research Chart Only (Never Places Orders):</b> Automated 5s/10s/15s Supply (red) &amp; Demand (green) zones (dashed = weakened, <b>SR/DR</b> = wick rejection &ge;2x body), FVGs, 4-TF alignment, dollar flow &amp; chop gate. Historical automated Terminal scalping tested net negative (STOP); visual aid only.
 </div>
 <div class="warn" id="stale-warn" style="display:none;background:#4a151b;color:#ffd2d2;font-weight:700"></div>
 <div class="layout">
@@ -1642,7 +1642,7 @@ def make_handler(feed: LiveTradeFeed, paper_feed=None):
 def main() -> int:
     from .manual_paper import KalshiFastBookFeed, ManualPaperLedger
 
-    parser = argparse.ArgumentParser(description="Live Bucko-style manual BTC15 chart server")
+    parser = argparse.ArgumentParser(description="Live terminal manual BTC15 chart server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
@@ -1651,7 +1651,7 @@ def main() -> int:
     paper_feed = KalshiFastBookFeed(ROOT, paper_ledger)
     feed = LiveTradeFeed(ROOT, paper_feed=paper_feed)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(feed, paper_feed=paper_feed))
-    print(f"Bucko-style manual chart listening on http://{args.host}:{args.port}/ (paper desk: /paper)", flush=True)
+    print(f"terminal manual chart listening on http://{args.host}:{args.port}/ (paper desk: /paper)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

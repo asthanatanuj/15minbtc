@@ -1,7 +1,7 @@
-"""Isolated causal Bucko-terminal movement training and quote-based simulation.
+"""Isolated causal Terminal-terminal movement training and quote-based simulation.
 
-python -B -m btc15.bucko_pressure build
-python -B -m btc15.bucko_pressure train --run <directory>
+python -B -m btc15.terminal_pressure build
+python -B -m btc15.terminal_pressure train --run <directory>
 
 Source databases are opened read-only. No model pointers, broker APIs, or live
 collector changes. Terminal rules are replayed incrementally on CLOSED bars;
@@ -33,13 +33,13 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
-from .bucko_backtest import _rollup_5s_buckets
-from .bucko_chart import _upsert_zone, compute_contract_analytics, utc_session_info
+from .terminal_backtest import _rollup_5s_buckets
+from .terminal_chart import _upsert_zone, compute_contract_analytics, utc_session_info
 from .fees import GOLD, fee_total, sized_order
 from .resale_check import valid_quote
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = "btc15-bucko-pressure-v1"
+SCHEMA = "btc15-terminal-pressure-v1"
 VALIDATION_START = datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp()
 TEST_START = datetime(2026, 12, 2, 12, tzinfo=timezone.utc).timestamp()
 PURGE = 3 * 3600
@@ -572,7 +572,7 @@ def make_protocol(as_of, protected):
 
 def build(root, directory=None, as_of=None):
     as_of = float(as_of or time.time())
-    directory = directory or root / "artifacts/bucko_pressure_runs" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    directory = directory or root / "artifacts/terminal_pressure_runs" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     directory.mkdir(parents=True, exist_ok=False)
     protocol = make_protocol(as_of, hashes(root))
     write_json(directory / "protocol.json", protocol)
@@ -993,7 +993,7 @@ def train(root, directory):
     write_json(directory / "historical_test_predictions.json", export)
     write_json(directory / "report.json", report)
     summary_lines = [
-        "BTC15 BUCKO TERMINAL RESEARCH MODEL",
+        "BTC15 TERMINAL TERMINAL RESEARCH MODEL",
         f"Frozen data cutoff UTC: {datetime.fromtimestamp(protocol['as_of'], timezone.utc).isoformat()}",
         f"Historical test begins UTC: {datetime.fromtimestamp(TEST_START, timezone.utc).isoformat()}",
         f"Features: {len(names)}; decisions: {len(rows)}",

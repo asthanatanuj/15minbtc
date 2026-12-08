@@ -69,7 +69,7 @@ def make_handler(runtime):
                     if url.path == "/terminal":
                         self.send(200, html, "text/html; charset=utf-8")
                     elif url.path == "/terminal.css":
-                        self.send(200, css + "\n" + (ASSETS / "bucko.css").read_text(encoding="utf-8"), "text/css; charset=utf-8")
+                        self.send(200, css + "\n" + (ASSETS / "terminal.css").read_text(encoding="utf-8"), "text/css; charset=utf-8")
                     else:
                         self.send(200, script, "text/javascript; charset=utf-8")
                 elif url.path == "/api/state":

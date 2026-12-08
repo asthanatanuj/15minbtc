@@ -12,15 +12,15 @@
 This file consolidates the user’s stated objectives and constraints across the full multi-AI audit and research session:
 
 1. **Stay focused on 15-minute Bitcoin (`KXBTC15M` / Polymarket BTC 15m):** The user explicitly declined pivoting away to weather markets right now and wants to determine if a genuinely profitable 15-minute BTC strategy can be built inside `15minbtc`.
-2. **Test Bucko AI’s sub-minute scalping mechanics first:** After reviewing YoungBuffett’s (`@stonks`) live Polymarket BTC 15-minute streams (including a reported 16-1 three-day run), the user wants to reverse-engineer and test Bucko AI’s core tools—specifically **10s/15s sub-minute bars**, **supply and demand zones (with touch-count weakening)**, **buy-side vs. sell-side dollar pressure**, **4-timeframe alignment (`15s, 1m, 3m, 15m`)**, **chop gate**, **10–20s continuation confirmation**, and **resting limit-sell exits**—before deciding what to wire into `btc15/resale_ui.py`.
+2. **Test terminal research’s sub-minute scalping mechanics first:** After reviewing YoungBuffett’s (`@stonks`) live Polymarket BTC 15-minute streams (including a reported 16-1 three-day run), the user wants to reverse-engineer and test terminal research’s core tools—specifically **10s/15s sub-minute bars**, **supply and demand zones (with touch-count weakening)**, **buy-side vs. sell-side dollar pressure**, **4-timeframe alignment (`15s, 1m, 3m, 15m`)**, **chop gate**, **10–20s continuation confirmation**, and **resting limit-sell exits**—before deciding what to wire into `btc15/resale_ui.py`.
 3. **Venue flexibility:** The user is open to moving off Robinhood onto **Kalshi Direct** or **Polymarket US** (CFTC-regulated, available in California) to eliminate Robinhood’s double-fee drag and access $0 maker limit exits.
-4. **Execution workflow:** Work on a new git branch (`research/bucko-backtest`), backtest offline on existing local SQLite databases first, verify protected files are untouched, and wait for user approval after printing the summary table before modifying UI or live modules.
+4. **Execution workflow:** Work on a new git branch (`research/terminal-backtest`), backtest offline on existing local SQLite databases first, verify protected files are untouched, and wait for user approval after printing the summary table before modifying UI or live modules.
 
 ---
 
 ## 2. Mandatory Guardrails & Protected State
 
-- **Create a new git branch first:** `git checkout -b research/bucko-backtest`.
+- **Create a new git branch first:** `git checkout -b research/terminal-backtest`.
 - **Protect the live settlement trial:** Do NOT stop, restart, or modify the running `uncertainty-2026-11-30-v1` collector or dashboard (development review Dec 2, 2026 8:30 PM PT; fixed evaluation end Dec 7, 2026 8:30 PM PT).
 - **Verify SHA-256 hashes before and after every run** for:
   - `config.json` (must keep `paper_entries_enabled=false`, `trade_alerts_enabled=false`)
@@ -60,17 +60,17 @@ This file consolidates the user’s stated objectives and constraints across the
 
 ---
 
-## 4. Bucko AI / YoungBuffett Strategy Teardown (71-Video Course + 16 Transcripts)
+## 4. terminal research / YoungBuffett Strategy Teardown (71-Video Course + 16 Transcripts)
 
-Audited from [bucko.ai/videos](https://www.bucko.ai/videos), [Whop: Bucko Oracle Insights ($49/mo)](https://whop.com/bucko/bucko-oracle-dashboard/), and 16 full November 2026 transcripts (`0t2gSiXfTVY`, `it8Jcx7l-Xg`, `t8UPtB1cWGw`, `1NmFbnp8amw`, `whFAISOafHQ`, `ZVWF84I0kLs`, `RFfyxdD-VRI`, `j0uQJQkARk0`, `5Nc9aZ0akzE`, `QLnTUjLDM-k`, `M9wDzlQSB54`, `XS05KqTCHLI`, `6mcKn6XbmcQ`, `ClRq1HyqMAY`, `rfl9jRTOXh0`, `Z1Dza2uVcPk`).
+Audited from the archived video course and dashboard references (external branding removed), and 16 full November 2026 transcripts (`0t2gSiXfTVY`, `it8Jcx7l-Xg`, `t8UPtB1cWGw`, `1NmFbnp8amw`, `whFAISOafHQ`, `ZVWF84I0kLs`, `RFfyxdD-VRI`, `j0uQJQkARk0`, `5Nc9aZ0akzE`, `QLnTUjLDM-k`, `M9wDzlQSB54`, `XS05KqTCHLI`, `6mcKn6XbmcQ`, `ClRq1HyqMAY`, `rfl9jRTOXh0`, `Z1Dza2uVcPk`).
 
 ### 4.1 What the Paid Tool Does
-1. **Bucko Terminal (Invite-Only TradingView Pine Script on 10s/15s BTC charts):**
+1. **Live Terminal (Invite-Only TradingView Pine Script on 10s/15s BTC charts):**
    - Intracandle **11-confluence calculator** grading signals **A / B / C** (A & B displayed; C hidden; `Require Bias Alignment` turned OFF to trade both ways).
-   - **Bucko Map:** Dynamic **supply zones** (red boxes above price), **demand zones** (green boxes below price), **rejection zones**, and **fair-value gaps (FVGs)**.
+   - **Terminal Map:** Dynamic **supply zones** (red boxes above price), **demand zones** (green boxes below price), **rejection zones**, and **fair-value gaps (FVGs)**.
    - **Zone weakening mechanic:** Each time price tests a zone without breaking it, the zone weakens (switches to a **dotted line**), signaling liquidity exhaustion and higher breakout probability on subsequent touches.
    - **Chop Gate:** Flags tight, low-momentum range-bound chop so the trader stays out.
-2. **Bucko Oracle (Web Dashboard, 30s refresh):**
+2. **Market Insights (Web Dashboard, 30s refresh):**
    - **4-timeframe alignment view:** `15s, 1m, 3m, 15m` side-by-side.
    - **Buy-side vs. sell-side dollar pressure:** Rolling aggressive market buy USD vs. sell USD (e.g., `$199k sell vs. $20k buy`, `$513k buy vs. $139 sell`, `$1.2M sell`).
    - **Directional lean meter + invalidation alerts:** Flags `Mixed / Wait / Invalidated` when order flow contradicts chart timeframes.
@@ -89,10 +89,10 @@ Audited from [bucko.ai/videos](https://www.bucko.ai/videos), [Whop: Bucko Oracle
 
 ## 5. Exact CLI Execution Plan & Pre-Declared Gates
 
-### Task 1 — Build & Run `btc15/bucko_backtest.py` (With Unit Tests)
+### Task 1 — Build & Run `btc15/terminal_backtest.py` (With Unit Tests)
 1. Inspect the exact schemas of `data/research.sqlite3` and `data/lead.sqlite3` (adapt the starter code in Section 6 to match exact column/table names and join official Kalshi settlement outcomes from `data/paper.sqlite3` or cached settlement records).
 2. Roll causal Coinbase trade/tick data into **10s and 15s OHLCV bars** plus rolling **15s/30s/60s aggressive buy vs. sell dollar volume**.
-3. Implement causal Bucko-style signals (`receipt_ts <= decision_ts`, zero look-ahead):
+3. Implement causal terminal signals (`receipt_ts <= decision_ts`, zero look-ahead):
    - Supply/demand swing zones + touch counts + 3-candle FVGs + room-to-next-zone.
    - Chop gate (`btc15/regimes.py` + 60s range floor) and dead-volume floor.
    - 4-timeframe alignment (`15s, 1m, 3m, 15m`) + buy/sell dollar pressure confirmation.
@@ -114,16 +114,16 @@ Audited from [bucko.ai/videos](https://www.bucko.ai/videos), [Whop: Bucko Oracle
 
 ---
 
-## 6. Starter Code A — `bucko_backtest.py` (Verbatim)
+## 6. Starter Code A — `terminal_backtest.py` (Verbatim)
 
 Adapt column/table names after inspecting `data/research.sqlite3` and `data/lead.sqlite3`, and wire official settlement outcomes where available.
 
 ```python
-"""Offline read-only backtest of Bucko-style 10s sub-minute scalping on 15minbtc data.
+"""Offline read-only backtest of terminal 10s sub-minute scalping on 15minbtc data.
 
 Run on a new git branch from C:\\Users\\prate\\Desktop\\15minbtc:
-    git checkout -b research/bucko-backtest
-    .\\.venv\\Scripts\\python.exe -B bucko_backtest.py
+    git checkout -b research/terminal-backtest
+    .\\.venv\\Scripts\\python.exe -B terminal_backtest.py
 
 Strictly read-only on data/research.sqlite3 and data/lead.sqlite3.
 Never modifies config.json, trial artifacts, or live collectors.
@@ -274,8 +274,8 @@ def build_10s_bars_from_research(conn: sqlite3.Connection) -> tuple[list[dict], 
     return bars, meta
 
 
-def detect_bucko_signals(bars: list[dict]) -> list[dict]:
-    """Generate causal Bucko-style 10s zone-break + continuation + flow + chop-gate signals."""
+def detect_terminal_signals(bars: list[dict]) -> list[dict]:
+    """Generate causal terminal 10s zone-break + continuation + flow + chop-gate signals."""
     signals: list[dict] = []
     if len(bars) < 100:
         return signals
@@ -500,7 +500,7 @@ def main() -> int:
 
     try:
         bars, r_meta = build_10s_bars_from_research(r_conn)
-        signals = detect_bucko_signals(bars)
+        signals = detect_terminal_signals(bars)
         quotes, l_meta = load_quotes_by_ticker(l_conn)
     finally:
         r_conn.close()
@@ -663,5 +663,5 @@ def audit_legacy_ledger(root: Path) -> dict:
 - [OpenMarket: Synchronized Polymarket-Binance Dataset (arXiv:2607.26245)](https://arxiv.org/abs/2607.26245)
 - [Bot for Kalshi — 6,298-Window KXBTC15M Study](https://www.botforkalshi.com/blog/kalshi-15-minute-bitcoin-markets)
 - [Prydae/kalshi-btc-audit — Settlement Label & Live Execution Audit](https://github.com/Prydae/kalshi-btc-audit)
-- [Bucko AI Video Course Hub](https://www.bucko.ai/videos) and [Whop: Bucko Oracle Insights](https://whop.com/bucko/bucko-oracle-dashboard/)
+- Archived video course and dashboard references (external branding removed).
 - [PR&R On-Chain Wallet Audits: Bonereaper](https://www.polyresearchrobotics.com/reports/bonereaper), [FlippingSharks](https://www.polyresearchrobotics.com/reports/flippingsharks), [Sharky6999](https://www.polyresearchrobotics.com/reports/sharky6999), [RN1](https://www.polyresearchrobotics.com/reports/rn1)

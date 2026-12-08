@@ -1,6 +1,6 @@
 """Reproducible profitability investigation across all local BTC15 strategies.
 
-Run from C:\\Users\\prate\\Desktop\\15minbtc on branch research/bucko-backtest:
+Run from C:\\Users\\prate\\Desktop\\15minbtc on branch research/terminal-backtest:
     .\\.venv\\Scripts\\python.exe -B -m btc15.profitability_audit_2026_12_03
 
 Strictly read-only (?mode=ro) on all SQLite databases.
@@ -17,7 +17,7 @@ import sys
 import numpy as np
 from scipy.stats import binomtest
 
-from .bucko_backtest import (
+from .terminal_backtest import (
     BUDGET,
     PROTECTED_FILES,
     _causal_brti_integral,

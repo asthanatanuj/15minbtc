@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from btc15.bucko_chart import make_handler
+from btc15.terminal_chart import make_handler
 from btc15.manual_paper import (
     ContractMeta,
     KalshiBookTracker,
