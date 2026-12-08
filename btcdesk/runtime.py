@@ -62,28 +62,31 @@ class Runtime:
             feed = KalshiFastBookFeed(self.paths.app, self.ledger)
             with self.lock:
                 self.feed = feed
-            chart_feed = LiveTradeFeed(self.paths.source, lookback_rows=100_000, paper_feed=feed)
+            chart_feed = LiveTradeFeed(self.paths.source, paper_feed=feed)
             with self.lock:
                 self.chart_feed = chart_feed
         except Exception:
             LOG.exception("Could not initialize chart")
 
-    def chart(self, tf=10):
+    def chart(self, tf=10, *, show_c_signals=False, require_bias_alignment=False, force_refresh=False):
         if tf not in (5, 10, 15):
             raise ValueError("Choose 5, 10, or 15 second candles")
         with self.lock:
             if self.demo:
                 from .demo import chart
-                return chart(self.feed, tf)
-            cached = self.chart_cache.get(tf)
-            if cached and time.monotonic() - cached[0] < 1.5:
+                return chart(self.feed, tf, show_c_signals=show_c_signals,
+                             require_bias_alignment=require_bias_alignment)
+            key = (tf, show_c_signals, require_bias_alignment)
+            cached = self.chart_cache.get(key)
+            if not force_refresh and cached and time.monotonic() - cached[0] < 1.5:
                 return cached[1]
             if self.chart_feed is None:
                 return {"bars": [], "market": {}, "oracle": {}, "signals": [],
                         "message": "Connecting to the live price feed…"}
             try:
-                value = self.chart_feed.snapshot(tf_seconds=tf)
-                self.chart_cache[tf] = (time.monotonic(), value)
+                value = self.chart_feed.snapshot(tf_seconds=tf, show_c_signals=show_c_signals,
+                                                 require_bias_alignment=require_bias_alignment)
+                self.chart_cache[key] = (time.monotonic(), value)
                 return value
             except Exception:
                 LOG.exception("Chart refresh failed")

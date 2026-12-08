@@ -122,6 +122,61 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("5, 10, or 15", data["error"])
 
+    def test_terminal_serves_native_controls_with_csp_compatible_scripts(self):
+        status, html, headers = self.request("/terminal", raw=True)
+        self.assertEqual(status, 200)
+        for control in (b'chk-fvg', b'chk-bias', b'chk-c', b'btn-5s', b'btn-10s', b'btn-15s',
+                        b'Active Contract &amp; BRTI', b'4-Timeframe Alignment', b'Chop Gate &amp; Zone Room'):
+            self.assertIn(control, html)
+        self.assertNotIn(b'onclick=', html)
+        self.assertNotIn(b'onchange=', html)
+        self.assertIn("script-src 'self';", headers["Content-Security-Policy"])
+        self.assertEqual(self.request("/terminal.css", raw=True)[0], 200)
+        status, script, headers = self.request("/terminal.js", raw=True)
+        self.assertEqual(status, 200)
+        self.assertIn(b'show_c=${showc}', script)
+        self.assertIn(b'bias=${bias}', script)
+
+    def test_terminal_filter_combinations_have_independent_caches(self):
+        self.runtime.demo = False
+        self.runtime.chart_feed = Mock()
+        self.runtime.chart_feed.snapshot.side_effect = lambda **kwargs: {"options": kwargs}
+        for tf in (5, 10, 15):
+            for show_c in (0, 1):
+                for bias in (0, 1):
+                    status, data, _ = self.request(f"/api/state?tf={tf}&show_c={show_c}&bias={bias}")
+                    self.assertEqual(status, 200)
+                    self.assertEqual(data["options"], dict(tf_seconds=tf, show_c_signals=bool(show_c), require_bias_alignment=bool(bias)))
+        self.assertEqual(self.runtime.chart_feed.snapshot.call_count, 12)
+        self.assertFalse(self.runtime.chart()["options"]["show_c_signals"])
+        self.assertFalse(self.runtime.chart()["options"]["require_bias_alignment"])
+        self.assertEqual(self.runtime.chart_feed.snapshot.call_count, 12)
+        # Native Bucko polling must not alternate between fresh and cached data
+        # when rendering takes part of the original 1.5-second poll interval.
+        self.request("/api/state?tf=10")
+        self.assertEqual(self.runtime.chart_feed.snapshot.call_count, 13)
+
+    def test_terminal_returns_exact_bucko_calculations_including_grade_c(self):
+        from tests.test_bucko_chart import _buckets_from_ticks
+        from btc15.bucko_chart import compute_bucko_chart_state
+        base = 1796000000
+        prices = {72: 60075., 73: 60030., 80: 60050., 81: 60025., 84: 60048.,
+                  85: 60025., 96: 60062., 97: 60068.}
+        buckets = _buckets_from_ticks([(base+i*10+2, prices.get(i, 60000+i*.4),
+                                       .8 if i == 96 else .2 if i == 97 else .05, "buy") for i in range(99)])
+        self.runtime.demo = False
+        self.runtime.chart_feed = Mock()
+        self.runtime.chart_feed.snapshot.side_effect = lambda **kwargs: compute_bucko_chart_state(
+            buckets, now_ts=base+990, **kwargs)
+        for show_c, bias in ((0, 0), (1, 0), (1, 1)):
+            expected = compute_bucko_chart_state(buckets, tf_seconds=10, show_c_signals=bool(show_c),
+                                                 require_bias_alignment=bool(bias), now_ts=base+990)
+            status, result, _ = self.request(f"/api/state?tf=10&show_c={show_c}&bias={bias}")
+            self.assertEqual(status, 200)
+            self.assertEqual(result, expected)
+            if show_c and not bias:
+                self.assertTrue(any(s["grade"] == "C" and s["fresh_zone_blocked"] for s in result["signals"]))
+
     def test_paper_buy_sell_fees_history_and_csv_agree(self):
         self.assertEqual(self.buy()[0], 200)
         snapshot = self.request("/api/paper")[1]

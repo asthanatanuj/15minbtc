@@ -63,6 +63,22 @@ def make_handler(runtime):
                 if url.path in assets:
                     name, mime = assets[url.path]
                     self.send(200, (ASSETS / name).read_bytes(), mime)
+                elif url.path in ("/terminal", "/terminal.css", "/terminal.js"):
+                    from .terminal import terminal_assets
+                    html, css, script = terminal_assets()
+                    if url.path == "/terminal":
+                        self.send(200, html, "text/html; charset=utf-8")
+                    elif url.path == "/terminal.css":
+                        self.send(200, css + "\n" + (ASSETS / "bucko.css").read_text(encoding="utf-8"), "text/css; charset=utf-8")
+                    else:
+                        self.send(200, script, "text/javascript; charset=utf-8")
+                elif url.path == "/api/state":
+                    raw_tf = query.get("tf", ["10"])[0]
+                    tf = 5 if raw_tf == "5" else 15 if raw_tf == "15" else 10
+                    self.send(200, runtime.chart(tf,
+                        show_c_signals=query.get("show_c", ["0"])[0] == "1",
+                        require_bias_alignment=query.get("bias", ["0"])[0] == "1",
+                        force_refresh=True))
                 elif url.path == "/api/health":
                     self.send(200, dict(app="btc-workspace", version=__version__, demo=runtime.demo))
                 elif url.path == "/api/bootstrap":

@@ -31,7 +31,7 @@ const names = {overview:'Overview',chart:'Live terminal',hourly:'One-hour outloo
 const regimeName = value => !value?'Waiting':String(value).toUpperCase().includes('QUIET')?'Quiet':String(value).toUpperCase().includes('TREND')?'Trending':String(value).toUpperCase().includes('RANGE')?'Range-bound':String(value).replaceAll('_',' ');
 let storage = {get(k,f) { try {return localStorage.getItem(k) ?? f;} catch {return f;} },set(k,v) {try {localStorage.setItem(k,String(v));} catch {}}};
 const state = {page:'overview',tf:Number(storage.get('btc.tf','10')),token:null,overview:null,paper:null,library:[],system:null,
-  offline:false,stopped:false,lastSuccess:0,serverOffset:0,documentRequest:0,busy:false,action:null,visibleBars:120};
+  offline:false,stopped:false,lastSuccess:0,serverOffset:0,documentRequest:0,busy:false,action:null};
 if (![5,10,15].includes(state.tf)) state.tf=10;
 function text(id,value) { const node=$(id); if(node) node.textContent=value; }
 function setHTML(id,html) { const node=$(id); if(node && node.innerHTML!==html) node.innerHTML=html; }
@@ -65,8 +65,20 @@ function applyTheme(theme) {
   document.body.classList.toggle('dark',theme==='dark');storage.set('btc.theme',theme);
   $('theme-toggle').innerHTML=icon(theme==='dark'?'sun':'moon');
   $('theme-toggle').setAttribute('aria-label',`Switch to ${theme==='dark'?'light':'dark'} theme`);
+  syncTerminalTheme();
   drawCharts();
 }
+function syncTerminalTheme() {
+  $('bucko-terminal')?.contentWindow?.postMessage({type:'btc-workspace-theme',
+    theme:document.body.classList.contains('dark')?'dark':'light'},location.origin);
+}
+$('bucko-terminal').addEventListener('load',syncTerminalTheme);
+window.addEventListener('message',event=>{
+  const frame=$('bucko-terminal');
+  if(event.source!==frame.contentWindow||event.origin!==location.origin||event.data?.type!=='btc-bucko-size')return;
+  if(event.data.stacked&&Number.isFinite(event.data.height))frame.style.height=`${Math.max(600,Math.min(12000,event.data.height))}px`;
+  else frame.style.height='';
+});
 $('theme-toggle').addEventListener('click',()=>applyTheme(document.body.classList.contains('dark')?'light':'dark'));
 applyTheme(storage.get('btc.theme','light'));
 text('today',new Date().toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'}).toUpperCase()+'  /  YOUR MARKET AT A GLANCE');
@@ -121,7 +133,6 @@ function renderOverview(data) {
   text('chart-source',data.demo?'Synthetic preview · demonstration candles':`${chart.market?.candles_source==='coinbase_rest_fallback'?'Coinbase public trades':'Coinbase spot'} · ${live?'live market structure':'waiting for fresh trades'}`);
   text('chart-range',bars.length?`${Math.round(bars.length*state.tf/60)} minute view · ${state.tf}s candles`:'Live candles');
   text('chart-freshness',last?`${live?'Live':'Delayed'} · ${age(Math.max(0,priceAge))}`:'Connecting to price feed');
-  text('terminal-price',money(price));
   text('contract-strike',money(q.strike || chart.market?.strike || (current?f.target:null)));
   const strikeSpan=document.createElement('span');strikeSpan.textContent='?';$('contract-strike').append(strikeSpan);
   text('yes-probability',percent(forecastP,0));text('no-probability',Number.isFinite(forecastP)?percent(1-forecastP,0):'—');
@@ -144,8 +155,7 @@ function renderOverview(data) {
     ['shield',`${healthy} recorded feeds healthy`,feeds.length?`${feeds.length} sources checked · Freshness verified`:'Public price and quote services are connecting','Live status']
   ].map(([i,title,detail,right])=>`<div class="pulse-item"><span class="pulse-icon">${icon(i)}</span><div><strong>${escapeHTML(title)}</strong><p>${escapeHTML(detail)}</p></div><span class="caption">${escapeHTML(right)}</span></div>`).join(''));
   text('updated-at',`Updated ${clock(data.server_ts)} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`);
-  const session=chart.session||{};text('session-label',session.label || session.session || 'Live market context');
-  renderSignals(chart.signals||[]);renderDirection(data.direction);renderHourly(hourly);
+  renderDirection(data.direction);renderHourly(hourly);
   if(state.page==='help')renderFeeds(data.feeds||[]);
   if(state.page==='paper')renderTradeEstimate();
   updateCountdown();drawCharts();
@@ -153,9 +163,6 @@ function renderOverview(data) {
 function updateCountdown() {
   const q=state.overview?.quote||{}; const remaining=q.close_time-now();
   text('contract-time',Number.isFinite(remaining)&&remaining>0?`${Math.floor(remaining/60).toString().padStart(2,'0')}:${Math.floor(remaining%60).toString().padStart(2,'0')}`:q.close_time?'Closed':'—');
-}
-function renderSignals(signals) {
-  setHTML('signal-rows',signals.length?[...signals].reverse().slice(0,8).map(s=>`<tr><td>${clock(s.close_ts)}</td><td><span class="pill ${s.side==='YES'?'healthy':'error'}">${escapeHTML(s.side)}</span></td><td><strong>${escapeHTML(s.grade)}</strong> <span class="subtle">${s.score}/11</span></td><td>${escapeHTML(s.setup?.replaceAll('_',' '))}</td><td class="align-right">${money(s.price)}</td></tr>`).join(''):'<tr><td colspan="5" class="empty-cell">No confirmed A/B signals in this window.<br>The chart continues to update.</td></tr>');
 }
 function renderDirection(d) {
   if(!d||d.state!=='ready'||state.offline){setHTML('direction-outlook',`<div class="empty-small">${escapeHTML(d?.message||'Waiting for fresh contract-direction inputs.')}</div>`);return;}
@@ -321,12 +328,12 @@ function colors(){const c=getComputedStyle(document.body);return Object.fromEntr
 function canvasSize(canvas){const rect=canvas.getBoundingClientRect();if(rect.width<10||rect.height<10)return null;const dpr=window.devicePixelRatio||1;const w=Math.round(rect.width*dpr),h=Math.round(rect.height*dpr);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);return {ctx,w:rect.width,h:rect.height};}
 function drawCharts(){
   if(!state.overview)return;
-  for(const id of ['overview-chart','terminal-chart'])if($(id).getBoundingClientRect().width)drawChart($(id));
+  for(const id of ['overview-chart'])if($(id).getBoundingClientRect().width)drawChart($(id));
   drawSparkline();
 }
 function drawChart(canvas){
   const size=canvasSize(canvas);if(!size)return;const {ctx,w,h}=size,c=colors(),chart=state.overview.chart||{};
-  const all=chart.bars||[],bars=all.slice(-(canvas.id==='terminal-chart'?state.visibleBars:105));
+  const all=chart.bars||[],bars=all.slice(-105);
   const empty=$(`${canvas.id}-empty`);empty.hidden=bars.length>0;if(!bars.length)return;
   const left=10,right=64,top=20,bottom=33,pw=w-left-right,ph=h-top-bottom;
   let lo=Math.min(...bars.map(b=>b.low)),hi=Math.max(...bars.map(b=>b.high));const pad=Math.max((hi-lo)*.16,8);lo-=pad;hi+=pad;
@@ -336,26 +343,23 @@ function drawChart(canvas){
   ctx.font='9px "Segoe UI", sans-serif';ctx.lineWidth=1;ctx.textBaseline='middle';
   const volumeMax=Math.max(...bars.map(b=>(b.buy_usd||0)+(b.sell_usd||0)),1);
   for(let i=0;i<=5;i++){const v=lo+(hi-lo)*i/5,yy=y(v);ctx.strokeStyle=c.border;ctx.setLineDash([2,4]);ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right+2,yy);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=c.muted;ctx.fillText(number(v),w-right+9,yy);}
-  const zones=canvas.id!=='terminal-chart'||$('show-zones').checked;
+  const zones=true;
   if(zones){for(const [items,color] of [[chart.demand_zones,'#42a17d'],[chart.supply_zones,'#cc7487']])for(const z of items||[]){if(z.level<lo||z.level>hi)continue;const yy=y(z.level);ctx.globalAlpha=.08;ctx.fillStyle=color;ctx.fillRect(left,yy-5,pw,10);ctx.globalAlpha=.48;ctx.strokeStyle=color;ctx.setLineDash(z.weakened?[4,4]:[]);ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right,yy);ctx.stroke();ctx.setLineDash([]);ctx.globalAlpha=1;}}
   for(let i=0;i<bars.length;i++){const b=bars[i],xx=x(i),up=b.close>=b.open,col=up?c.green:c.red;ctx.fillStyle=col;ctx.globalAlpha=.1;const vh=((b.buy_usd||0)+(b.sell_usd||0))/volumeMax*ph*.13;ctx.fillRect(xx-step*.3,h-bottom-vh,Math.max(1,step*.6),vh);ctx.globalAlpha=1;ctx.strokeStyle=col;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(xx,y(b.high));ctx.lineTo(xx,y(b.low));ctx.stroke();ctx.fillStyle=col;ctx.fillRect(xx-Math.max(1.5,step*.58)/2,Math.min(y(b.open),y(b.close)),Math.max(1.5,step*.58),Math.max(1,Math.abs(y(b.open)-y(b.close))));}
   const last=bars.at(-1);const lastY=y(last.close);ctx.strokeStyle=last.close>=last.open?c.green:c.red;ctx.globalAlpha=.6;ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(left,lastY);ctx.lineTo(w-right,lastY);ctx.stroke();ctx.setLineDash([]);ctx.globalAlpha=1;
   ctx.fillStyle=last.close>=last.open?c.green:c.red;ctx.fillRect(w-right+2,lastY-8,right-5,17);ctx.fillStyle=document.body.classList.contains('dark')?'#10261f':'#ffffff';ctx.font='bold 9px "Segoe UI",sans-serif';ctx.fillText(number(last.close),w-right+7,lastY+.5);
   ctx.font='9px "Segoe UI", sans-serif';ctx.fillStyle=c.muted;const count=Math.max(2,Math.floor(pw/105));for(let k=0;k<count;k++){const i=Math.round(k*(bars.length-1)/(count-1));ctx.textAlign=k===0?'left':k===count-1?'right':'center';ctx.fillText(new Date(bars[i].ts*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),x(i),h-12);}ctx.textAlign='left';
-  if(canvas.id==='terminal-chart'&&$('show-signals').checked){for(const signal of chart.signals||[]){const idx=bars.findIndex(b=>signal.ts>=b.ts&&signal.ts<b.ts+state.tf);if(idx<0)continue;const xx=x(idx),yy=y(signal.price)+(signal.side==='YES'?16:-16);ctx.fillStyle=signal.side==='YES'?c.green:c.red;ctx.beginPath();ctx.moveTo(xx,yy+(signal.side==='YES'?-5:5));ctx.lineTo(xx-4,yy+(signal.side==='YES'?3:-3));ctx.lineTo(xx+4,yy+(signal.side==='YES'?3:-3));ctx.closePath();ctx.fill();}}
   if(Number.isInteger(hover)&&hover>=0&&hover<bars.length){const b=bars[hover],xx=x(hover);ctx.strokeStyle=c.muted;ctx.globalAlpha=.5;ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(xx,top);ctx.lineTo(xx,h-bottom);ctx.stroke();ctx.setLineDash([]);ctx.globalAlpha=1;const tooltip=$(`${canvas.id}-tooltip`);tooltip.hidden=false;tooltip.textContent=`${clock(b.ts)} · O ${money(b.open)} · H ${money(b.high)} · L ${money(b.low)} · C ${money(b.close)}`;}
   canvas.setAttribute('aria-label',`Bitcoin ${state.tf} second candles. Latest close ${money(last.close)}, at ${clock(last.close_ts||last.ts)}. Visible low ${money(lo+pad)}, high ${money(hi-pad)}. Arrow keys inspect candles.`);
 }
 function drawSparkline(){const canvas=$('sparkline');const size=canvasSize(canvas);if(!size)return;const bars=state.overview?.chart?.bars||[];if(bars.length<2)return;const {ctx,w,h}=size,c=colors();const lo=Math.min(...bars.map(b=>b.close)),hi=Math.max(...bars.map(b=>b.close));ctx.strokeStyle=c.green;ctx.lineWidth=1.2;ctx.beginPath();bars.forEach((b,i)=>{const xx=i/(bars.length-1)*w,yy=h-4-(b.close-lo)/Math.max(hi-lo,1)*(h-9);i?ctx.lineTo(xx,yy):ctx.moveTo(xx,yy);});ctx.stroke();}
-for(const id of ['overview-chart','terminal-chart']){
+for(const id of ['overview-chart']){
   const canvas=$(id);
   canvas.addEventListener('pointermove',event=>{const cs=chartState.get(id);if(!cs)return;const xx=event.clientX-canvas.getBoundingClientRect().left;cs.hover=Math.max(0,Math.min(cs.bars.length-1,Math.floor((xx-cs.left)/cs.step)));drawChart(canvas);});
   const clear=()=>{const cs=chartState.get(id);if(cs)cs.hover=null;$(`${id}-tooltip`).hidden=true;drawChart(canvas);};
   canvas.addEventListener('pointerleave',clear);canvas.addEventListener('blur',clear);
   canvas.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Escape'].includes(event.key))return;event.preventDefault();const cs=chartState.get(id);if(!cs)return;if(event.key==='Escape'){clear();return;}cs.hover=Math.max(0,Math.min(cs.bars.length-1,(cs.hover??cs.bars.length-1)+(event.key==='ArrowLeft'?-1:1)));drawChart(canvas);});
 }
-$('show-zones').addEventListener('change',drawCharts);$('show-signals').addEventListener('change',drawCharts);
-$('zoom-in').addEventListener('click',()=>{state.visibleBars=Math.max(35,state.visibleBars-30);drawCharts();});$('zoom-out').addEventListener('click',()=>{state.visibleBars=Math.min(180,state.visibleBars+30);drawCharts();});
 window.addEventListener('resize',drawCharts);document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollOverview();if(state.page==='paper')loadPaper();}});
 async function init(){
   switchPage();
