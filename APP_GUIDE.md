@@ -12,6 +12,10 @@ For a new installation, install Python 3.11 or newer and run **setup.bat** once.
 
 In a linked Git worktree, the launcher automatically finds the original checkout's Python environment and recordings. There is no need to duplicate large databases or models.
 
+Sign in as **admin** using the random hexadecimal password saved locally in `data/unified/admin-login.txt`. Sessions expire after 12 hours; **Sign out** ends the current session. Live and synthetic preview keep separate browser sessions.
+
+For a public HTTPS address without a hosting subscription, see [remote access](REMOTE_ACCESS.md). Tailscale connects to the app on this PC, so the PC must remain powered on, awake, and online. The guide compares Vercel's free quotas, explains market API traffic and bandwidth, and describes setup and shutdown.
+
 ## Find your way around
 
 | View | What you can do |

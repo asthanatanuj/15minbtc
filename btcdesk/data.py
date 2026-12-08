@@ -86,6 +86,7 @@ class Recordings:
 
 DOCS = {
     "getting-started": ("Getting started", "APP_GUIDE.md", "Start here"),
+    "remote-access": ("Remote access and sign in", "REMOTE_ACCESS.md", "Start here"),
     "original-platform": ("Original BTC15 platform", "LEGACY_README.md", "Reference"),
     "feeds": ("Data feeds & learning", "FEED_SETUP.md", "Data"),
     "minute": ("One-minute spot lab", "ONE_MINUTE_LAB.md", "Models"),

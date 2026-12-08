@@ -43,6 +43,7 @@ async function api(path, options={}) {
   try {
     const res=await fetch(path,{...options,signal:controller.signal,cache:'no-store',headers:{'Content-Type':'application/json',...(options.method?{'X-Desk-Token':state.token}:{}),...options.headers}});
     const value=await res.json();
+    if(res.status===401) { window.location.replace('/login'); throw new Error('Please sign in again.'); }
     if(!res.ok) throw new Error(value.error || `Request failed (${res.status})`);
     return value;
   } finally {clearTimeout(timeout);}
@@ -80,6 +81,7 @@ window.addEventListener('message',event=>{
   else frame.style.height='';
 });
 $('theme-toggle').addEventListener('click',()=>applyTheme(document.body.classList.contains('dark')?'light':'dark'));
+$('logout').addEventListener('click',async()=>{try {await api('/api/logout',{method:'POST',body:'{}'}); window.location.replace('/login');} catch(error) {window.alert(error.message);}});
 applyTheme(storage.get('btc.theme','light'));
 text('today',new Date().toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'}).toUpperCase()+'  /  YOUR MARKET AT A GLANCE');
 document.querySelectorAll('[data-tf]').forEach(button=>button.addEventListener('click',()=>{

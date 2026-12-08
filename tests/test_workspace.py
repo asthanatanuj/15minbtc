@@ -1,6 +1,7 @@
 """Exercise the product boundary with real HTTP, SQLite persistence and paper fills."""
 
 import csv
+import gzip
 from io import StringIO
 import json
 from pathlib import Path
@@ -12,6 +13,8 @@ import unittest
 from unittest.mock import patch, Mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from urllib.request import build_opener, HTTPCookieProcessor
+from http.cookiejar import CookieJar
 
 from btcdesk.data import forecast_status, read_rows, Library
 from btcdesk.paths import Paths, ROOT
@@ -84,6 +87,9 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.opener = build_opener(HTTPCookieProcessor(CookieJar()))
+        password = (self.paths.state / 'admin-login.txt').read_text().split('Password: ')[1].strip()
+        self.assertEqual(self.request('/api/login', dict(username='admin', password=password))[0], 200)
         self.token = self.request("/api/bootstrap")[1]["token"]
 
     def tearDown(self):
@@ -93,11 +99,13 @@ class WorkspaceHTTPTests(unittest.TestCase):
 
     def request(self, path, body=None, *, headers=None, raw=False):
         data = None if body is None else json.dumps(body).encode()
-        head = {"Content-Type": "application/json", "X-Desk-Token": self.token} if hasattr(self, "token") else {}
+        head = {"Content-Type": "application/json"}
+        if hasattr(self, 'token'):
+            head['X-Desk-Token'] = self.token
         head.update(headers or {})
         request = Request(self.url+path, data=data, headers=head)
         try:
-            response = urlopen(request, timeout=5)
+            response = self.opener.open(request, timeout=5)
         except HTTPError as error:
             response = error
         with response:
@@ -107,6 +115,78 @@ class WorkspaceHTTPTests(unittest.TestCase):
     def buy(self, **overrides):
         body = dict(ticker="DEMO-BTC15", side="yes", qty=10, expected_price=.64)
         return self.request("/api/paper/buy", body | overrides)
+
+    def test_login_required_for_every_data_route_and_download(self):
+        self.opener = build_opener(HTTPCookieProcessor(CookieJar()))
+        for path in ('/api/bootstrap', '/api/state', '/api/overview', '/api/paper',
+                     '/api/library', '/api/system', '/api/document?id=anything', '/api/paper/export'):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path)[0], 401)
+        for path in ('/', '/terminal', '/app.js', '/terminal.js'):
+            status, html, _ = self.request(path, raw=True)
+            self.assertEqual(status, 200)  # Redirect followed to the public sign-in screen.
+            self.assertIn(b'Welcome back', html)
+        self.assertEqual(self.request('/api/health')[0], 200)
+        self.assertEqual(self.buy()[0], 401)
+
+    def test_logout_revokes_session_and_replay(self):
+        jar = next(handler.cookiejar for handler in self.opener.handlers if hasattr(handler, 'cookiejar'))
+        cookie = '; '.join(c.name+'='+c.value for c in jar)
+        self.assertEqual(self.request('/api/logout', {})[0], 200)
+        self.assertEqual(self.request('/api/bootstrap')[0], 401)
+        self.assertEqual(self.request('/api/bootstrap', headers={'Cookie':cookie})[0], 401)
+        self.assertEqual(self.buy()[0], 401)
+
+    def test_wrong_credentials_and_login_csrf_are_rejected(self):
+        self.assertEqual(self.request('/api/login', dict(username='admin', password='wrong'))[0], 401)
+        self.assertEqual(self.request('/api/login', {}, headers={'Origin':'https://evil.example'})[0], 403)
+
+    def test_login_cookie_is_httponly_and_session_token_rotates(self):
+        password = (self.paths.state / 'admin-login.txt').read_text().split('Password: ')[1].strip()
+        old_token = self.token
+        status, _, headers = self.request('/api/login', dict(username='admin', password=password))
+        self.assertEqual(status, 200)
+        self.assertIn('HttpOnly', headers['Set-Cookie'])
+        self.assertIn('SameSite=Strict', headers['Set-Cookie'])
+        self.token = self.request('/api/bootstrap')[1]['token']
+        self.assertNotEqual(self.token, old_token)
+        self.assertEqual(self.request('/api/logout', {}, headers={'X-Desk-Token':old_token})[0], 403)
+
+    def test_compressed_market_data_retains_the_full_snapshot(self):
+        status, content, headers = self.request('/api/state?tf=5', headers={'Accept-Encoding':'gzip'}, raw=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers['Content-Encoding'], 'gzip')
+        data = json.loads(gzip.decompress(content))
+        self.assertEqual(data['tf_seconds'], 5)
+        self.assertIn('signals', data)
+        self.assertIn('oracle', data)
+        self.assertLess(len(content), len(gzip.decompress(content)))
+        status, content, headers = self.request('/api/state?tf=5', headers={'Accept-Encoding':'gzip;q=0'}, raw=True)
+        self.assertNotIn('Content-Encoding', headers)
+        self.assertEqual(json.loads(content)['tf_seconds'], 5)
+
+    def test_second_app_on_another_port_does_not_replace_the_live_login(self):
+        second = DeskServer(('127.0.0.1', 0), make_handler(self.runtime))
+        thread = threading.Thread(target=second.serve_forever, daemon=True)
+        thread.start()
+        try:
+            password = (self.paths.state / 'admin-login.txt').read_text().split('Password: ')[1].strip()
+            request = Request(f'http://127.0.0.1:{second.server_port}/api/login',
+                data=json.dumps(dict(username='admin', password=password)).encode(),
+                headers={'Content-Type':'application/json'})
+            with self.opener.open(request, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            self.assertEqual(self.request('/api/bootstrap')[0], 200)
+        finally:
+            second.shutdown(); second.server_close(); thread.join()
+
+    def test_credentials_and_password_hash_are_never_documents_or_static_files(self):
+        secret = (self.paths.state / 'admin-login.txt').read_text().split('Password: ')[1].strip().encode()
+        for path in ('/data/unified/admin-login.txt', '/admin-auth.json',
+                     '/api/document?id=../../data/unified/admin-login.txt'):
+            status, content, _ = self.request(path, raw=True)
+            self.assertIn(status, (400, 404))
+            self.assertNotIn(secret, content)
 
     def test_overview_is_a_complete_explicit_demo(self):
         status, data, _ = self.request("/api/overview?tf=5")
@@ -233,7 +313,7 @@ class WorkspaceHTTPTests(unittest.TestCase):
 
     def test_csrf_and_cross_origin_requests_are_rejected(self):
         body = dict(ticker="DEMO-BTC15", side="yes", qty=1, expected_price=.64)
-        for headers in ({"X-Desk-Token": ""}, {"Origin": "https://unrelated.example"}, {"Host": "unrelated.example"}):
+        for headers in ({"X-Desk-Token": ""}, {"X-Desk-Token": "\u00e9"}, {"Origin": "https://unrelated.example"}, {"Host": "unrelated.example"}):
             with self.subTest(headers=headers):
                 self.assertEqual(self.request("/api/paper/buy", body, headers=headers)[0], 403)
         self.assertEqual(self.runtime.ledger.state_snapshot()["account"]["cash"], 300)

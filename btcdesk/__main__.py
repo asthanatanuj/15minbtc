@@ -53,6 +53,7 @@ def main(argv=None):
         return 1
     runtime.start()
     print(f"BTC Workspace {'(SYNTHETIC DEMO) ' if args.demo else ''}is ready: {url}", flush=True)
+    print(f"Sign in as admin. Local credentials: {paths.state / 'admin-login.txt'}", flush=True)
     if not args.no_browser:
         threading.Timer(.5, lambda: webbrowser.open(url)).start()
     try:

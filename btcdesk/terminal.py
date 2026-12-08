@@ -58,6 +58,7 @@ def terminal_assets():
   const chartStyle = getComputedStyle(document.documentElement);
   const chartColor = name => chartStyle.getPropertyValue(name).trim();""")
     script += "\n" + "\n".join(bindings) + "\n" + THEME_BRIDGE
+    script = "const workspaceFetch = window.fetch.bind(window);\nwindow.fetch = async (...args) => { const response = await workspaceFetch(...args); if (response.status === 401) window.top.location.replace('/login'); return response; };\n" + script
     return html, css, script
 
 
