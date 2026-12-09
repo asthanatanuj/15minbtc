@@ -14,6 +14,8 @@ In a linked Git worktree, the launcher automatically finds the original checkout
 
 Sign in as **admin** using the random hexadecimal password saved locally in `data/unified/admin-login.txt`. Sessions expire after 12 hours; **Sign out** ends the current session. Live and synthetic preview keep separate browser sessions.
 
+Additional logins can be provisioned locally with `python -m btcdesk.auth --add-user USERNAME`. Enter the password twice at the hidden prompts, then restart the workspace. Existing accounts are preserved, and additional passwords are stored only as salted hashes in the private, Git-ignored account file. Accounts share the existing workspace and app permissions.
+
 For a public HTTPS address without a hosting subscription, see [remote access](REMOTE_ACCESS.md). Tailscale connects to the app on this PC, so the PC must remain powered on, awake, and online. The guide compares Vercel's free quotas, explains market API traffic and bandwidth, and describes setup and shutdown.
 
 ## Find your way around

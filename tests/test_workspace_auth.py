@@ -11,6 +11,27 @@ from btcdesk.server import DeskServer, make_handler
 
 
 class AuthTests(unittest.TestCase):
+    def test_extra_login_persists_without_replacing_admin_or_storing_plaintext(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            auth = Auth(root)
+            original = dict(auth.record)
+            admin_password = (root/'admin-login.txt').read_text().split('Password: ')[1].strip()
+            auth.add_user('second-user', 'test-account-password')
+            loaded = Auth(root)
+            self.assertEqual(loaded.record['digest'], original['digest'])
+            self.assertNotIn('test-account-password', (root/'admin-auth.json').read_text())
+            self.assertEqual(loaded.login('admin', admin_password)[1], 200)
+            sid, status = loaded.login('second-user', 'test-account-password')
+            self.assertEqual(status, 200)
+            self.assertEqual(loaded.session('desk_session='+sid)[1]['username'], 'second-user')
+            self.assertEqual(loaded.login('unknown', admin_password)[1], 401)
+            self.assertEqual(loaded.login('second-user', admin_password)[1], 401)
+            with self.assertRaises(ValueError):
+                loaded.add_user('admin', 'replacement')
+            with self.assertRaises(ValueError):
+                loaded.add_user('second-user', 'replacement')
+
     def test_password_hash_persistence_expiry_and_revocation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
