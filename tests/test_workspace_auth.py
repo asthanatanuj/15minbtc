@@ -100,7 +100,12 @@ class RemoteHTTPTests(unittest.TestCase):
         with patch.dict('os.environ', BTC_DESK_PUBLIC_ORIGIN=''):
             self.assertTrue(make_handler(runtime))
         for origin in ('http://localhost:8787', 'https://evil.example', self.origin+'/path',
-                       'https://@test.ts.net', self.origin+'?ignored=1'):
+                       'https://@test.ts.net', self.origin+'?ignored=1',
+                       'https://eviltrycloudflare.com', 'https://test.trycloudflare.com.evil.example'):
             with self.subTest(origin=origin), patch.dict('os.environ', BTC_DESK_PUBLIC_ORIGIN=origin):
                 with self.assertRaises(ValueError):
                     make_handler(runtime)
+
+
+class CloudflareHTTPTests(RemoteHTTPTests):
+    origin = 'https://test-workspace.trycloudflare.com'

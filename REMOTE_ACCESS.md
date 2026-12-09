@@ -1,5 +1,35 @@
 # Remote access without a hosting subscription
 
+## Free temporary link without a Windows service
+
+When Tailscale installation is unavailable, start the live workspace and run
+`quick-link.bat`. This runs Cloudflare's portable connector as the current user;
+it does not install a service, request elevation, create a cloud account, or
+select a paid plan. It downloads the official Windows executable and verifies
+the SHA-256 digest published with its GitHub release.
+
+The helper keeps the existing admin credentials, configures only the exact
+generated HTTPS hostname, restarts only the consolidated app, and verifies
+public sign-in, the Secure session cookie, terminal data, sign-out, and denial
+of anonymous data API requests. A failed verification stops its connector.
+The app still listens only on loopback. The other local apps are not published.
+
+The verified address and connector PID are saved in the Git-ignored
+`data/unified/quick-link.json`; connector logs and its executable also stay
+under `data/unified/`. Keep the PC, app, and connector running. A new Quick
+Tunnel gets a different address. Only the newly configured hostname is accepted
+by the app; older links do not remain authorized hostnames.
+
+Quick Tunnels are intended for testing, have no uptime guarantee, allow up to
+200 simultaneous requests, and do not support SSE. This app uses ordinary HTTP
+polling, not SSE. Cloudflare may also reject tunnel provisioning temporarily
+with HTTP 429; retry later rather than repeatedly creating tunnels. This route
+does not change the market provider calls or their limits described below.
+
+Reference: [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
+
+## Tailscale option
+
 Use **Tailscale Personal + Funnel** for a public HTTPS address protected by the
 workspace's admin login. Your PC remains the server: it must be powered on,
 awake, connected to the internet, and running the app and original collectors.

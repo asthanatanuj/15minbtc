@@ -39,10 +39,10 @@ def make_handler(runtime):
         public_origin = json.loads(remote_config.read_text(encoding='utf-8-sig')).get('origin', '').rstrip('/')
     remote = urlsplit(public_origin)
     if public_origin and (remote.scheme != 'https' or remote.username is not None or
-                          not (remote.hostname or '').endswith('.ts.net') or
+                          not (remote.hostname or '').endswith(('.ts.net', '.trycloudflare.com')) or
                           remote.port not in (None, 443, 8443, 10000) or
                           public_origin != 'https://' + remote.netloc):
-        raise ValueError('BTC_DESK_PUBLIC_ORIGIN must be the exact HTTPS Tailscale origin')
+        raise ValueError('BTC_DESK_PUBLIC_ORIGIN must be the exact HTTPS Tailscale or Quick Tunnel origin')
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "BTCWorkspace/" + __version__

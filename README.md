@@ -8,6 +8,8 @@ One local app for the BTC15 research platform, live chart terminal, paper portfo
 
 **Access from anywhere:** use the free Tailscale Personal plan and double-click `setup-remote.bat` after installing Tailscale and signing in. This creates a public HTTPS route to the login-protected workspace. This PC must stay on and awake. Read [remote setup, costs, and API usage](REMOTE_ACCESS.md) before enabling it.
 
+**Temporary link without installing a service:** with the live app running, use `quick-link.bat` for a free Cloudflare Quick Tunnel. It preserves and verifies admin login. The link changes each time a new tunnel is created; availability is not guaranteed. Your PC must stay on.
+
 **Offline preview:** double-click `preview.bat` for the explicitly synthetic version on port 8788.
 
 **New installation:** install Python 3.11+ and run `setup.bat`. Live market prices and paper trading require no trained model. Existing linked worktrees automatically reuse the original recordings, models, and Python environment.
