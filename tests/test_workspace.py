@@ -118,7 +118,7 @@ class WorkspaceHTTPTests(unittest.TestCase):
 
     def test_login_required_for_every_data_route_and_download(self):
         self.opener = build_opener(HTTPCookieProcessor(CookieJar()))
-        for path in ('/api/bootstrap', '/api/state', '/api/overview', '/api/models', '/api/paper',
+        for path in ('/api/bootstrap', '/api/state', '/api/overview', '/api/models', '/api/pnl', '/api/paper',
                      '/api/library', '/api/system', '/api/document?id=anything', '/api/paper/export'):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path)[0], 401)
@@ -149,6 +149,25 @@ class WorkspaceHTTPTests(unittest.TestCase):
             self.assertEqual(by_key[key]['state'], 'ready', key)
         self.assertEqual(by_key['candles']['side'], 'DOWN')
         self.assertAlmostEqual(by_key['candles']['confidence'], 1 - by_key['candles']['p_yes'])
+
+    def test_pnl_route_and_page_assets(self):
+        _, html, _ = self.request('/', raw=True)
+        for token in (b'data-page="pnl"', b'id="page-pnl"', b'id="pnl-chart"',
+                      b'id="pnl-bot-rows"', b'id="pnl-model-rows"', b'id="pnl-trade-rows"'):
+            self.assertIn(token, html)
+        _, js, _ = self.request('/app.js', raw=True)
+        self.assertIn(b'drawPnlChart', js)
+        self.assertIn(b'/api/pnl', js)
+        _, css, _ = self.request('/app.css', raw=True)
+        self.assertIn(b'.pnl-legend', css)
+        status, data, _ = self.request('/api/pnl')
+        self.assertEqual(status, 200)
+        self.assertTrue(data['demo'])
+        self.assertGreaterEqual(len(data['bots']), 2)
+        self.assertGreaterEqual(len(data['models']), 2)
+        self.assertIn('active', data['summary'])
+        self.assertAlmostEqual(data['summary']['active']['realized_pnl'], 9.2)
+        self.assertGreater(len(data['recent_trades']), 0)
 
     def test_logout_revokes_session_and_replay(self):
         jar = next(handler.cookiejar for handler in self.opener.handlers if hasattr(handler, 'cookiejar'))
@@ -489,6 +508,85 @@ class LiveModelReaderTests(unittest.TestCase):
             self.assertEqual(by_key["trend"]["side"], "UP")
             self.assertEqual(by_key["retrained"]["model_id"], "ret-m1")
             self.assertEqual(by_key["resale_no_120"]["side"], "DOWN")
+
+
+class LivePnlReaderTests(unittest.TestCase):
+    def test_live_pnl_reader_aggregates_bots_open_marks_accuracy_and_corrupt_dbs(self):
+        from btcdesk.live_pnl import LivePnlReader, UNITS
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "source"
+            state = base / "state"
+            source.mkdir(); state.mkdir()
+            now = 2000.0
+
+            db = sqlite3.connect(state / "combo-settlement.sqlite3")
+            db.executescript("""
+                CREATE TABLE runs (id TEXT PRIMARY KEY, started_at REAL, plan_json TEXT, cash_units INTEGER, source_cursor INTEGER);
+                CREATE TABLE health (run_id TEXT PRIMARY KEY, checked_at REAL, state TEXT, detail TEXT);
+                CREATE TABLE trades (id INTEGER PRIMARY KEY, run_id TEXT, source_id INTEGER, ticker TEXT, side TEXT,
+                    strike REAL, created_at REAL, observed_at REAL, close_time REAL, intent_at REAL, entry_due_at REAL,
+                    state TEXT, reason TEXT, attempted_at REAL, quantity INTEGER, entry_at REAL, entry_price_units INTEGER,
+                    entry_fee_units INTEGER, total_cost_units INTEGER, entry_quote_json TEXT, settlement_at REAL,
+                    settlement_result TEXT, settlement_json TEXT, payout_units INTEGER, pnl_units INTEGER);
+            """)
+            db.execute("INSERT INTO runs VALUES (?,?,?,?,0)",
+                       ("r1", 1000.0, json.dumps({"initial_cash_dollars": 300}), int(295.0 * UNITS)))
+            db.execute("INSERT INTO health VALUES (?,?,?,?)",
+                       ("r1", now - 5, "Paper trading", "Three filters"))
+            # Settled win (+$4.00 net), settled loss (-$2.00 net), open winning live mark (+$1.00 before payout)
+            db.execute("INSERT INTO trades VALUES (1,'r1',1,'KX1','UP',99000,1100,1100,1500,1100,1101,'settled','',1101,10,1101,5800,2000,60000,'{}',1500,'yes','{}',100000,40000)")
+            db.execute("INSERT INTO trades VALUES (2,'r1',2,'KX2','UP',99000,1550,1550,1800,1550,1551,'settled','',1551,2,1551,9500,1000,20000,'{}',1800,'no','{}',0,-20000)")
+            db.execute("INSERT INTO trades VALUES (3,'r1',3,'KX_LIVE','UP',99000,1900,1900,2300,1900,1901,'open','',1901,10,1901,4900,1000,50000,'{}',NULL,NULL,NULL,NULL,NULL)")
+            db.commit(); db.close()
+
+            cdb = sqlite3.connect(state / "combo-paper.sqlite3")
+            cdb.executescript("""
+                CREATE TABLE runs (id TEXT PRIMARY KEY, started_at REAL, ends_at REAL, plan_json TEXT);
+                CREATE TABLE accounts (run_id TEXT, arm TEXT, cash_units INTEGER);
+                CREATE TABLE health (run_id TEXT PRIMARY KEY, checked_at REAL, state TEXT, detail TEXT);
+                CREATE TABLE signals (run_id TEXT, source_id INTEGER, ticker TEXT, created_at REAL, due_at REAL, side TEXT, chart_ok INTEGER, combo_ok INTEGER, flags_json TEXT, outcome_state TEXT, success INTEGER);
+                CREATE TABLE trades (id INTEGER PRIMARY KEY, run_id TEXT, source_id INTEGER, arm TEXT, ticker TEXT, side TEXT, created_at REAL, due_at REAL, close_time REAL, strike REAL, intent_at REAL, entry_due_at REAL, state TEXT, reason TEXT, attempted_at REAL, entry_at REAL, entry_price_units INTEGER, entry_fee_units INTEGER, exit_trigger_at REAL, exit_reason TEXT, exit_at REAL, exit_price_units INTEGER, exit_fee_units INTEGER, exit_quote_json TEXT, pnl_units INTEGER, stressed_pnl_units INTEGER, mark_units INTEGER, mark_at REAL, missed_deadline INTEGER);
+            """)
+            cdb.execute("INSERT INTO runs VALUES ('cp1', 500.0, 900.0, '{}')")
+            cdb.execute("INSERT INTO accounts VALUES ('cp1', 'combo', ?)", (int(301.5 * UNITS),))
+            cdb.execute("INSERT INTO health VALUES ('cp1', ?, 'Completed', 'Done')", (now - 500,))
+            cdb.execute("INSERT INTO trades VALUES (1,'cp1',1,'combo','KX0','UP',600,660,900,98000,600,601,'closed','',601,601,5000,500,660,'60s',661,7000,500,'{}',15000,13000,NULL,NULL,0)")
+            cdb.execute("INSERT INTO signals VALUES ('cp1',1,'KX0',600,660,'UP',1,1,'{}','scored',1)")
+            cdb.commit(); cdb.close()
+
+            fdb = sqlite3.connect(state / "strike-minute-feedback.sqlite3")
+            fdb.execute("CREATE TABLE calls (ticker TEXT, slot INTEGER, model_id TEXT, created_at REAL, due_at REAL, strike REAL, spot REAL, p_up REAL, side TEXT, feature_json TEXT, state TEXT, outcome_price REAL, outcome_at REAL, success INTEGER)")
+            fdb.execute("INSERT INTO calls VALUES ('KX1',0,'m1',1950,2010,99000,99010,.7,'UP','[]','scored',99020,2010,1)")
+            fdb.execute("INSERT INTO calls VALUES ('KX2',0,'m1',1960,2020,99000,99010,.7,'UP','[]','scored',98990,2020,0)")
+            fdb.commit(); fdb.close()
+
+            (state / "bucko-tracker.sqlite3").write_text("corrupt sqlite")
+
+            reader = LivePnlReader(Paths(ROOT, source, state))
+            quote = {"ticker": "KX_LIVE", "updated_at": now - 1, "close_time": now + 300, "stale": False, "yes_bid": .62}
+            portfolio = {"account": {"cash": 300.0, "total_deposited": 300.0, "open_market_value": 0.0, "equity": 300.0, "realized_pnl": 0.0, "unrealized_pnl": 0.0, "net_pnl": 0.0, "wins": 0, "losses": 0, "closed_count": 0}, "open_positions": []}
+            snap = reader.snapshot(quote, portfolio, now=now)
+
+            by_id = {b["id"]: b for b in snap["bots"]}
+            cs = by_id["combo_settlement"]
+            self.assertTrue(cs["active"])
+            self.assertAlmostEqual(cs["realized_pnl"], 2.0)
+            self.assertAlmostEqual(cs["unrealized_pnl"], 1.2)  # 10 * 0.62 - 5.00 cost
+            self.assertAlmostEqual(cs["estimated_equity"], 301.2)
+            self.assertAlmostEqual(cs["max_drawdown"], 2.0)
+            self.assertEqual(cs["wins"], 1)
+            self.assertEqual(cs["losses"], 1)
+
+            self.assertFalse(by_id["combo_paper_combo"]["active"])
+            self.assertAlmostEqual(by_id["combo_paper_combo"]["realized_pnl"], 1.5)
+            self.assertAlmostEqual(snap["summary"]["active"]["realized_pnl"], 2.0)
+            self.assertAlmostEqual(snap["summary"]["all"]["realized_pnl"], 3.5)
+
+            models = {m["id"]: m for m in snap["models"]}
+            self.assertEqual(models["strike60"]["scored"], 2)
+            self.assertAlmostEqual(models["strike60"]["accuracy"], 0.5)
+            self.assertEqual(models["combo_paper_sig_combo"]["accuracy"], 1.0)
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ class Runtime:
         self.strike_minute = {"state": "waiting", "message": "Preparing the one-minute strike model…"}
         self.hourly = {"state": "loading", "message": "Preparing the hourly outlook…"}
         self.live_model_reader = None
+        self.live_pnl_reader = None
         self.started_at = time.time()
 
     def spawn(self, name, target):
@@ -338,6 +339,17 @@ class Runtime:
             direction = dict(self.direction)
             demo = self.demo
         return reader.snapshot(chart, hourly, direction, demo=demo)
+
+    def pnl(self):
+        quote = self.quote()
+        portfolio = self._portfolio(quote)
+        with self.lock:
+            if self.live_pnl_reader is None:
+                from .live_pnl import LivePnlReader
+                self.live_pnl_reader = LivePnlReader(self.paths)
+            reader = self.live_pnl_reader
+            demo = self.demo
+        return reader.snapshot(quote, portfolio, demo=demo)
 
     def trade(self, action, body):
         if action not in ("buy", "sell"):

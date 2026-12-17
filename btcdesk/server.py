@@ -159,6 +159,8 @@ def make_handler(runtime):
                     self.send(200, runtime.paper())
                 elif url.path == "/api/models":
                     self.send(200, runtime.models())
+                elif url.path == "/api/pnl":
+                    self.send(200, runtime.pnl())
                 elif url.path == "/api/system":
                     self.send(200, runtime.system())
                 elif url.path == "/api/library":

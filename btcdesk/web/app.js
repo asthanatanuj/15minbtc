@@ -23,15 +23,16 @@ const money = (v, digits=2) => Number.isFinite(v) ? new Intl.NumberFormat('en-US
 const number = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US',{maximumFractionDigits:0}).format(v) : '—';
 const percent = (v, digits=1) => Number.isFinite(v) ? `${(100*v).toFixed(digits)}%` : '—';
 const cents = v => Number.isFinite(v) ? `${(100*v).toFixed(Number.isInteger(Math.round(v*10000)/100) ? 0 : 1)}¢` : '—';
-const signedMoney = v => Number.isFinite(v) ? `${v>0?'+':''}${money(v)}` : '—';
+const signedMoney = (v, digits=2) => Number.isFinite(v) ? `${v>0?'+':''}${money(v, digits)}` : '—';
 const signedCents = v => Number.isFinite(v) ? `${v>0?'+':''}${v.toFixed(1)}¢` : '—';
 const clock = t => Number.isFinite(t) && t>0 ? new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '—';
 const age = seconds => !Number.isFinite(seconds) ? 'Waiting' : seconds<0 ? 'Clock mismatch' : seconds<60 ? `${Math.floor(seconds)}s ago` : seconds<3600 ? `${Math.floor(seconds/60)}m ago` : `${Math.floor(seconds/3600)}h ago`;
-const names = {overview:'Overview',models:'Live & models',chart:'Live terminal',hourly:'One-hour outlook',paper:'Paper portfolio',research:'Research library',help:'System & help'};
+const names = {overview:'Overview',models:'Live & models',pnl:'Bots & P&L',chart:'Live terminal',hourly:'One-hour outlook',paper:'Paper portfolio',research:'Research library',help:'System & help'};
 const regimeName = value => !value?'Waiting':String(value).toUpperCase().includes('QUIET')?'Quiet':String(value).toUpperCase().includes('TREND')?'Trending':String(value).toUpperCase().includes('RANGE')?'Range-bound':String(value).replaceAll('_',' ');
 let storage = {get(k,f) { try {return localStorage.getItem(k) ?? f;} catch {return f;} },set(k,v) {try {localStorage.setItem(k,String(v));} catch {}}};
-const state = {page:'overview',tf:Number(storage.get('btc.tf','10')),token:null,overview:null,models:null,paper:null,library:[],system:null,
+const state = {page:'overview',tf:Number(storage.get('btc.tf','10')),token:null,overview:null,models:null,pnl:null,pnlScope:storage.get('btc.pnlScope','active'),pnlBotFilter:'all',pnlFocus:null,paper:null,library:[],system:null,
   offline:false,stopped:false,lastSuccess:0,serverOffset:0,documentRequest:0,busy:false,action:null};
+if (!['active','all'].includes(state.pnlScope)) state.pnlScope='active';
 if (![5,10,15].includes(state.tf)) state.tf=10;
 function text(id,value) { const node=$(id); if(node) node.textContent=value; }
 function setHTML(id,html) { const node=$(id); if(node && node.innerHTML!==html) node.innerHTML=html; }
@@ -58,6 +59,7 @@ function switchPage() {
   if(state.page==='research') loadLibrary();
   if(state.page==='paper') loadPaper();
   if(state.page==='models') loadModels();
+  if(state.page==='pnl') loadPnl();
   if(state.page==='help') loadSystem();
   if(state.overview) renderOverview(state.overview);
   requestAnimationFrame(drawCharts);
@@ -205,6 +207,92 @@ function renderModels(data) {
   }).join('')}</section>`).join('');
   setHTML('model-list',cards||'<div class="empty-small">No models are available.</div>');
 }
+const PNL_COLORS = ['#157f5b','#2563eb','#d97706','#9333ea','#0891b2','#db2777','#65a30d','#dc2626','#6366f1','#0d9488','#b45309','#64748b'];
+let pnlPending=false;
+async function loadPnl() {
+  if(pnlPending||!state.token||state.stopped||document.hidden)return;
+  pnlPending=true;
+  try {
+    const data=await api('/api/pnl');
+    state.pnl=data;
+    renderPnl(data);
+  } catch(error) {
+    if(state.page==='pnl')toast(error.message);
+  } finally {pnlPending=false;}
+}
+function scopedBots(data) {
+  const all=data?.bots||[];
+  const active=all.filter(b=>b.active);
+  if(state.pnlScope==='active'&&active.length)return active;
+  return all;
+}
+function botPillClass(bot) {
+  if(bot.active)return 'healthy';
+  const s=String(bot.status||'').toLowerCase();
+  if(s.includes('waiting')||s.includes('finish'))return 'delayed';
+  return 'neutral';
+}
+function renderPnl(data) {
+  if(!data)return;
+  const allBots=data.bots||[];
+  const activeBots=allBots.filter(b=>b.active);
+  const effectiveScope=state.pnlScope==='active'&&activeBots.length?'active':'all';
+  document.querySelectorAll('.pnl-scopes button').forEach(btn=>{
+    const on=btn.dataset.scope===effectiveScope;
+    btn.classList.toggle('selected',on);btn.setAttribute('aria-pressed',on);
+  });
+  const bots=effectiveScope==='active'?activeBots:allBots;
+  const sum=(effectiveScope==='active'?data.summary?.active:data.summary?.all)||{};
+  text('pnl-freshness',activeBots.length?`${activeBots.length} running · ${clock(data.server_ts)}`:`Updated ${clock(data.server_ts)}`);
+  $('pnl-freshness').className=`pill ${activeBots.length?'healthy':'neutral'}`;
+  const rEl=$('pnl-realized');
+  text('pnl-realized',signedMoney(sum.realized_pnl));
+  rEl.classList.toggle('green',(sum.realized_pnl||0)>0);
+  rEl.classList.toggle('red',(sum.realized_pnl||0)<0);
+  const unrlText=Number.isFinite(sum.unrealized_pnl)&&Math.abs(sum.unrealized_pnl)>=0.005?` · unrl ${signedMoney(sum.unrealized_pnl)}`:'';
+  text('pnl-realized-foot',`${sum.bot_count||0} ${effectiveScope==='active'?'running bots':'accounts'}${unrlText}`);
+  text('pnl-equity',money(sum.estimated_equity));
+  text('pnl-equity-foot',`Floor ${money(sum.equity_floor)} · open ${money(sum.open_cost)} / ${money(sum.initial_cash,0)}`);
+  text('pnl-winrate',percent(sum.win_rate));
+  text('pnl-winrate-foot',`${number(sum.wins||0)}W / ${number(sum.losses||0)}L (${number(sum.settled||0)} settled · ${number(sum.open||0)} open)`);
+  text('pnl-fees',money(sum.fees));
+  text('pnl-fees-foot',`${money(sum.total_entry_cost,0)} wagered across ${number(sum.entries||0)} entries`);
+  text('pnl-bot-count',`${bots.length} ${bots.length===1?'account':'accounts'}`);
+  if(state.pnlFocus&&!bots.some(b=>b.id===state.pnlFocus))state.pnlFocus=null;
+  setHTML('pnl-legend',bots.map((b,i)=>{
+    const color=PNL_COLORS[i%PNL_COLORS.length],selected=state.pnlFocus===b.id,muted=state.pnlFocus&&!selected;
+    return `<button type="button" class="pnl-legend-item${selected?' selected':''}${muted?' muted':''}" data-bot="${escapeHTML(b.id)}"><span class="pnl-swatch" style="background:${color}"></span><span>${escapeHTML(b.label)}</span><strong class="${b.realized_pnl>0?'green':b.realized_pnl<0?'red':''}">${signedMoney(b.realized_pnl)}</strong></button>`;
+  }).join(''));
+  $('pnl-legend').querySelectorAll('[data-bot]').forEach(btn=>btn.addEventListener('click',()=>{
+    const id=btn.dataset.bot;state.pnlFocus=state.pnlFocus===id?null:id;renderPnl(state.pnl);
+  }));
+  setHTML('pnl-bot-rows',bots.length?bots.map(b=>{
+    const stamp=b.checked_at?age(Math.max(0,now()-b.checked_at)):'Recorded';
+    const rate=b.settled?`${b.wins} / ${b.losses} (${percent(b.win_rate)})`:'—';
+    const openNote=b.open?`${number(b.open)} · ${money(b.open_cost)}`:money(0);
+    return `<tr><td><strong>${escapeHTML(b.label)}</strong><span class="subtle">${escapeHTML(b.rule||b.group)}</span></td><td><span class="pill ${botPillClass(b)}">${escapeHTML(b.status)}</span><span class="subtle">${escapeHTML(stamp)}</span></td><td class="align-right ${b.realized_pnl>0?'green':b.realized_pnl<0?'red':''}">${signedMoney(b.realized_pnl)}</td><td class="align-right ${b.unrealized_pnl>0?'green':b.unrealized_pnl<0?'red':''}">${signedMoney(b.unrealized_pnl)}</td><td class="align-right">${money(b.equity_floor)}</td><td class="align-right">${openNote}</td><td class="align-right">${money(b.estimated_equity)}</td><td class="align-right">${escapeHTML(rate)}</td><td class="align-right">${money(b.fees)}<span class="subtle">DD ${money(b.max_drawdown)}</span></td><td class="align-right ${b.roi_on_wagered>0?'green':b.roi_on_wagered<0?'red':''}">${percent(b.roi_on_wagered)}</td></tr>`;
+  }).join(''):'<tr><td colspan="10" class="empty-cell">No bot accounts recorded yet.</td></tr>');
+  const models=data.models||[];
+  text('pnl-model-count',`${models.length} ${models.length===1?'tracker':'trackers'}`);
+  setHTML('pnl-model-rows',models.length?models.map(m=>`<tr><td><strong>${escapeHTML(m.label)}</strong><span class="subtle">${escapeHTML(m.source)}</span></td><td>${escapeHTML(m.horizon)}</td><td><span class="pill ${['Live','Recording'].includes(m.status)?'healthy':'neutral'}">${escapeHTML(m.status)}</span></td><td class="align-right">${number(m.scored)}</td><td class="align-right">${number(m.correct)}</td><td class="align-right"><strong>${percent(m.accuracy)}</strong></td><td class="align-right">${percent(m.baseline_rate)}</td><td class="align-right">${number(m.pending||0)} / ${number(m.unobserved||0)}</td><td class="align-right">${number(m.markets||0)}</td></tr>`).join(''):'<tr><td colspan="9" class="empty-cell">No model signal trackers recorded yet.</td></tr>');
+  const select=$('pnl-bot-filter');
+  if(select){
+    const prev=state.pnlBotFilter;
+    const opts=['<option value="all">All bots</option>',...allBots.map(b=>`<option value="${escapeHTML(b.id)}">${escapeHTML(b.label)}</option>`)].join('');
+    if(select.innerHTML!==opts){select.innerHTML=opts;select.value=allBots.some(b=>b.id===prev)?prev:'all';state.pnlBotFilter=select.value;}
+  }
+  renderPnlTrades(data);
+  if($('pnl-chart')?.getBoundingClientRect().width)drawPnlChart($('pnl-chart'));
+}
+function renderPnlTrades(data) {
+  const trades=(data?.recent_trades||[]).filter(t=>state.pnlBotFilter==='all'||t.bot_id===state.pnlBotFilter);
+  setHTML('pnl-trade-rows',trades.length?trades.slice(0,40).map(t=>`<tr><td>${clock(t.at)}<span class="subtle">${t.at?escapeHTML(new Date(t.at*1000).toLocaleDateString()):'—'}</span></td><td>${escapeHTML(t.bot_label)}</td><td>${escapeHTML(t.ticker||'—')}</td><td><span class="pill ${['UP','YES'].includes(String(t.side).toUpperCase())?'healthy':'error'}">${escapeHTML(t.side||'—')}</span></td><td>${number(t.qty)}</td><td>${Number.isFinite(t.price)?cents(t.price):'—'}</td><td>${escapeHTML(t.state||'—')}${t.result?`<span class="subtle">${escapeHTML(t.result)}</span>`:''}</td><td class="align-right">${money(t.fee)}</td><td class="align-right ${t.pnl>0?'green':t.pnl<0?'red':''}">${signedMoney(t.pnl)}</td></tr>`).join(''):'<tr><td colspan="9" class="empty-cell">No matching bot fills yet.</td></tr>');
+}
+document.querySelectorAll('.pnl-scopes button').forEach(btn=>btn.addEventListener('click',()=>{
+  state.pnlScope=btn.dataset.scope;storage.set('btc.pnlScope',state.pnlScope);
+  state.pnlFocus=null;renderPnl(state.pnl);
+}));
+$('pnl-bot-filter')?.addEventListener('change',e=>{state.pnlBotFilter=e.target.value;renderPnlTrades(state.pnl);});
 function updateCountdown() {
   const q=state.overview?.quote||{}; const remaining=q.close_time-now();
   text('contract-time',Number.isFinite(remaining)&&remaining>0?`${Math.floor(remaining/60).toString().padStart(2,'0')}:${Math.floor(remaining%60).toString().padStart(2,'0')}`:q.close_time?'Closed':'—');
@@ -372,9 +460,53 @@ const chartState = new Map();
 function colors(){const c=getComputedStyle(document.body);return Object.fromEntries(['text','muted','border','surface','green','red'].map(k=>[k,c.getPropertyValue(`--${k}`).trim()]));}
 function canvasSize(canvas){const rect=canvas.getBoundingClientRect();if(rect.width<10||rect.height<10)return null;const dpr=window.devicePixelRatio||1;const w=Math.round(rect.width*dpr),h=Math.round(rect.height*dpr);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);return {ctx,w:rect.width,h:rect.height};}
 function drawCharts(){
-  if(!state.overview)return;
-  for(const id of ['overview-chart'])if($(id).getBoundingClientRect().width)drawChart($(id));
-  drawSparkline();
+  if(state.overview)for(const id of ['overview-chart'])if($(id).getBoundingClientRect().width)drawChart($(id));
+  if(state.overview)drawSparkline();
+  if(state.pnl&&$('pnl-chart')?.getBoundingClientRect().width)drawPnlChart($('pnl-chart'));
+}
+function drawPnlChart(canvas){
+  const size=canvasSize(canvas);if(!size||!state.pnl)return;
+  const {ctx,w,h}=size,c=colors(),allVisible=scopedBots(state.pnl);
+  const series=allVisible.map((b,i)=>({bot:b,color:PNL_COLORS[i%PNL_COLORS.length],pts:(b.pnl_curve||[]).filter(p=>p.length>=2&&Number.isFinite(p[0])&&Number.isFinite(p[1]))})).filter(s=>s.pts.length>0&&(!state.pnlFocus||s.bot.id===state.pnlFocus));
+  const empty=$('pnl-chart-empty');empty.hidden=series.length>0;if(!series.length)return;
+  const allPts=series.flatMap(s=>s.pts);
+  let tMin=Math.min(...allPts.map(p=>p[0])),tMax=Math.max(...allPts.map(p=>p[0]));
+  if(tMax<=tMin){tMin-=60;tMax+=60;}
+  let lo=Math.min(0,...allPts.map(p=>p[1])),hi=Math.max(0,...allPts.map(p=>p[1]));
+  const pad=Math.max((hi-lo)*.12,2);lo-=pad;hi+=pad;
+  const left=14,right=66,top=16,bottom=28,pw=w-left-right,ph=h-top-bottom;
+  const x=t=>left+(t-tMin)/(tMax-tMin)*pw,y=v=>top+(hi-v)/(hi-lo)*ph;
+  const spanHours=(tMax-tMin)/3600;
+  text('pnl-chart-range',`${series.length} ${series.length===1?'account':'accounts'} · ${spanHours>=24?`${(spanHours/24).toFixed(1)}d`:`${spanHours.toFixed(1)}h`} window`);
+  ctx.font='9px "Segoe UI", sans-serif';ctx.lineWidth=1;ctx.textBaseline='middle';
+  for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,yy=y(v);ctx.strokeStyle=c.border;ctx.setLineDash([2,4]);ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right+2,yy);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=c.muted;ctx.fillText(signedMoney(v,0),w-right+8,yy);}
+  const zeroY=y(0);ctx.strokeStyle=c.muted;ctx.globalAlpha=.45;ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(left,zeroY);ctx.lineTo(w-right,zeroY);ctx.stroke();ctx.setLineDash([]);ctx.globalAlpha=1;
+  for(const s of series){
+    ctx.strokeStyle=s.color;ctx.lineWidth=state.pnlFocus?2.5:1.8;ctx.beginPath();
+    s.pts.forEach((p,idx)=>{const xx=x(p[0]),yy=y(p[1]);idx?ctx.lineTo(xx,yy):ctx.moveTo(xx,yy);});
+    ctx.stroke();
+    const last=s.pts[s.pts.length-1];ctx.fillStyle=s.color;ctx.beginPath();ctx.arc(x(last[0]),y(last[1]),2.8,0,Math.PI*2);ctx.fill();
+  }
+  ctx.fillStyle=c.muted;ctx.font='9px "Segoe UI", sans-serif';
+  const count=Math.max(2,Math.min(5,Math.floor(pw/120)));
+  for(let k=0;k<count;k++){
+    const ts=tMin+(tMax-tMin)*k/(count-1),d=new Date(ts*1000);
+    const lbl=spanHours>=18?`${d.toLocaleDateString([],{month:'short',day:'numeric'})} ${d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`:d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+    ctx.textAlign=k===0?'left':k===count-1?'right':'center';ctx.fillText(lbl,x(ts),h-11);
+  }
+  ctx.textAlign='left';
+  const hoverTs=chartState.get('pnl-chart')?.hoverTs;
+  chartState.set('pnl-chart',{series,left,right,top,bottom,pw,ph,tMin,tMax,hoverTs});
+  if(Number.isFinite(hoverTs)){
+    const clamped=Math.max(tMin,Math.min(tMax,hoverTs)),xx=x(clamped);
+    ctx.strokeStyle=c.muted;ctx.globalAlpha=.55;ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(xx,top);ctx.lineTo(xx,h-bottom);ctx.stroke();ctx.setLineDash([]);ctx.globalAlpha=1;
+    const rows=series.map(s=>{
+      let val=s.pts[0][1];for(const p of s.pts){if(p[0]<=clamped)val=p[1];else break;}
+      return {label:s.bot.label,val};
+    }).sort((a,b)=>b.val-a.val).slice(0,5);
+    const tt=$('pnl-chart-tooltip');tt.hidden=false;
+    tt.textContent=`${clock(clamped)} · `+rows.map(r=>`${r.label}: ${signedMoney(r.val)}`).join(' · ');
+  }
 }
 function drawChart(canvas){
   const size=canvasSize(canvas);if(!size)return;const {ctx,w,h}=size,c=colors(),chart=state.overview.chart||{};
@@ -405,12 +537,21 @@ for(const id of ['overview-chart']){
   canvas.addEventListener('pointerleave',clear);canvas.addEventListener('blur',clear);
   canvas.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Escape'].includes(event.key))return;event.preventDefault();const cs=chartState.get(id);if(!cs)return;if(event.key==='Escape'){clear();return;}cs.hover=Math.max(0,Math.min(cs.bars.length-1,(cs.hover??cs.bars.length-1)+(event.key==='ArrowLeft'?-1:1)));drawChart(canvas);});
 }
-window.addEventListener('resize',drawCharts);document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollOverview();if(state.page==='paper')loadPaper();if(state.page==='models')loadModels();}});
+$('pnl-chart')?.addEventListener('pointermove',event=>{
+  const cs=chartState.get('pnl-chart');if(!cs)return;
+  const xx=event.clientX-$('pnl-chart').getBoundingClientRect().left;
+  cs.hoverTs=cs.tMin+Math.max(0,Math.min(1,(xx-cs.left)/cs.pw))*(cs.tMax-cs.tMin);
+  drawPnlChart($('pnl-chart'));
+});
+const clearPnlHover=()=>{const cs=chartState.get('pnl-chart');if(cs)cs.hoverTs=null;$('pnl-chart-tooltip').hidden=true;if($('pnl-chart'))drawPnlChart($('pnl-chart'));};
+$('pnl-chart')?.addEventListener('pointerleave',clearPnlHover);
+$('pnl-chart')?.addEventListener('blur',clearPnlHover);
+window.addEventListener('resize',drawCharts);document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollOverview();if(state.page==='paper')loadPaper();if(state.page==='models')loadModels();if(state.page==='pnl')loadPnl();}});
 async function init(){
   switchPage();
-  try{const data=await api('/api/bootstrap');state.token=data.token;state.system=data;$('demo-banner').hidden=!data.demo;await pollOverview();if(state.page==='paper')await loadPaper();if(state.page==='models')await loadModels();}
+  try{const data=await api('/api/bootstrap');state.token=data.token;state.system=data;$('demo-banner').hidden=!data.demo;await pollOverview();if(state.page==='paper')await loadPaper();if(state.page==='models')await loadModels();if(state.page==='pnl')await loadPnl();}
   catch(error){setOffline();setTimeout(init,3000);return;}
-  setInterval(()=>{if(!document.hidden){pollOverview();if(state.page==='paper')loadPaper();if(state.page==='models')loadModels();}},2000);
+  setInterval(()=>{if(!document.hidden){pollOverview();if(state.page==='paper')loadPaper();if(state.page==='models')loadModels();if(state.page==='pnl')loadPnl();}},2000);
   setInterval(()=>{if(state.stopped)return;updateCountdown();if(state.page==='paper')renderTradeEstimate();if(state.lastSuccess&&Date.now()-state.lastSuccess>8000&&!state.offline)setOffline();},500);
 }
 init();
