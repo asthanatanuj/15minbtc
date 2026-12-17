@@ -72,6 +72,42 @@ async function fixture({dark=false, stale=false}={}) {
 function change(f,id,checked){const input=f.id(id);input.checked=checked;input.dispatchEvent(new f.w.Event('change'));}
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
+test('optional combo and model boxes show independent live checks and expire safely',async()=>{
+  const f=await fixture();try{
+    const now=Date.now()/1000;
+    f.w.eval(`state.tf_seconds=10;state.market.strike=60020;
+      state.oracle.bar_close_ts=${now};state.oracle.price=60050;
+      state.oracle.into_fresh_zone=false;state.supply_zones=[];
+      state.oracle.tf=Object.fromEntries(['15s','1m','3m','15m'].map(t=>[t,{dir:1}]));
+      state.strike_minute=${JSON.stringify({state:'ready',ticker:'KXBTC15M-TEST',strike:60020,side:'UP',p_up:.72,created_at:now-5,due_at:now+55,close_time:now+600})};`);
+    assert.equal(f.id('three-combo-check').textContent,'—');
+    change(f,'chk-three-combo',true);change(f,'chk-model-reading',true);
+    assert.equal(f.id('three-combo-check').textContent,'✓');
+    assert.equal(f.id('model-reading-check').textContent,'✓ UP 72.0%');
+    assert.ok(f.id('three-combo-check').classList.contains('call-check-pass'));
+    f.w.eval("state.supply_zones=[{level:60055,weakened:false}];updateCallChecks();");
+    assert.equal(f.id('three-combo-check').textContent,'✗');
+    assert.ok(f.id('model-reading-check').textContent.startsWith('✓'));
+    f.w.eval('state.strike_minute.due_at=1;updateCallChecks();');
+    assert.equal(f.id('model-reading-check').textContent,'✗');
+    assert.equal(f.id('three-combo-check').textContent,'—');
+    change(f,'chk-three-combo',false);
+    assert.equal(f.w.localStorage.getItem('btc.chk-three-combo'),'0');
+  }finally{f.close();}
+});
+
+test('combo checks mirror DOWN and reject stale charts or a conflicting 15m bias',async()=>{
+  const f=await fixture();try{
+    const now=Date.now()/1000;
+    const values=f.w.eval(`callCheckValues({tf_seconds:10,market:{ticker:'T',strike:100},
+      strike_minute:{state:'ready',ticker:'T',strike:100,side:'DOWN',p_up:.2,created_at:${now-5},due_at:${now+55},close_time:${now+600}},
+      oracle:{price:99,bar_close_ts:${now},tf:Object.fromEntries(['15s','1m','3m','15m'].map(t=>[t,{dir:-1}]))},demand_zones:[]},${now})`);
+    assert.equal(values.combo,true);assert.equal(values.model,true);
+    f.w.eval(`state.strike_minute={state:'ready',ticker:'KXBTC15M-TEST',strike:60020,side:'UP',p_up:.7,created_at:${now-5},due_at:${now+55},close_time:${now+600}};state.tf_seconds=10;state.oracle.bar_close_ts=${now-30};`);
+    assert.equal(f.w.eval(`callCheckValues(state,${now}).combo`),null);
+  }finally{f.close();}
+});
+
 test('every original Terminal control, panel and output survives the visual integration',()=>{
   const old=new JSDOM(source.original), themed=new JSDOM(source.html);
   for(const element of old.window.document.querySelectorAll('[id]'))
@@ -165,6 +201,24 @@ test('stale feed, stale BRTI and withheld fair-value states remain visible',asyn
     assert.match(f.id('stale-warn').textContent,/CANDLES STALE.*BRTI STALE.*withheld/);
     assert.match(f.id('mkt-brti').textContent,/STALE 300s/);
     assert.equal(f.id('mkt-fair').textContent,'--');
+  }finally{f.close();}
+});
+
+test('one-minute strike panel shows a fixed call and hides it after its deadline',async()=>{
+  const f=await fixture();try{
+    const timestamp=Date.now()/1000;
+    f.w.eval(`state.strike_minute=${JSON.stringify({state:'ready',ticker:'KXBTC15M-TEST',side:'UP',p_up:.72,
+      created_at:timestamp-5,due_at:timestamp+55,close_time:timestamp+600,legacy_p_yes:.64,
+      feedback:{scored:5,wins:3,last:{side:'DOWN',state:'scored',success:1}},
+      historical_test:{accuracy:.85,current_side_accuracy:.84}})};state.market.ticker='KXBTC15M-TEST';updateStrikePanel();`);
+    assert.equal(f.id('strike-model-up').textContent,'72.0%');
+    assert.equal(f.id('strike-model-down').textContent,'28.0%');
+    assert.equal(f.id('strike-model-side').textContent,'UP');
+    assert.match(f.id('strike-model-score').textContent,/3 \/ 5/);
+    assert.match(f.id('strike-model-test').textContent,/85.0%.*84.0%/);
+    f.w.eval('state.strike_minute.due_at=1;updateStrikePanel();');
+    assert.equal(f.id('strike-model-side').textContent,'Waiting');
+    assert.equal(f.id('strike-model-up').textContent,'—');
   }finally{f.close();}
 });
 

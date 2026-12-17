@@ -19,6 +19,8 @@ def main(argv=None):
     parser.add_argument("--state-dir", type=Path, help="Store this app's separate paper account and logs here")
     parser.add_argument("--demo", action="store_true", help="Explicit synthetic preview; no network or real recordings")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--no-background-research", action="store_true",
+                        help="Run the live chart and strike calls while hourly/minute research recording is paused")
     args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
         parser.error("Choose a port between 1024 and 65535")
@@ -44,7 +46,7 @@ def main(argv=None):
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     from .runtime import Runtime
     from .server import DeskServer, make_handler
-    runtime = Runtime(paths, demo=args.demo)
+    runtime = Runtime(paths, demo=args.demo, background_research=not args.no_background_research)
     try:
         server = DeskServer(("127.0.0.1", args.port), make_handler(runtime))
     except OSError as exc:

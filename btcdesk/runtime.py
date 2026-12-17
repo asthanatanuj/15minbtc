@@ -17,9 +17,10 @@ LOG = logging.getLogger(__name__)
 
 
 class Runtime:
-    def __init__(self, paths: Paths, *, demo=False):
+    def __init__(self, paths: Paths, *, demo=False, background_research=True):
         from btc15.manual_paper import ManualPaperLedger
         self.paths, self.demo = paths, demo
+        self.background_research = background_research
         paths.state.mkdir(parents=True, exist_ok=True)
         self.ledger = ManualPaperLedger(paths.state / ("demo-paper.sqlite3" if demo else "paper.sqlite3"))
         self.recordings = Recordings(paths.source)
@@ -34,7 +35,9 @@ class Runtime:
         self.forecast = None
         self.forecast_message = "Connecting to minute forecasts…"
         self.direction = {"state": "waiting", "message": "Waiting for fresh contract inputs."}
+        self.strike_minute = {"state": "waiting", "message": "Preparing the one-minute strike model…"}
         self.hourly = {"state": "loading", "message": "Preparing the hourly outlook…"}
+        self.live_model_reader = None
         self.started_at = time.time()
 
     def spawn(self, name, target):
@@ -49,9 +52,14 @@ class Runtime:
             self.hourly = hourly()
             return
         self.spawn("desk-chart", self._chart_start)
-        self.spawn("desk-minute", self._minute_loop)
-        self.spawn("desk-hourly", self._hourly_loop)
-        self.spawn("desk-resale", self._direction_loop)
+        self.spawn("desk-strike-minute", self._strike_loop)
+        if self.background_research:
+            self.spawn("desk-minute", self._minute_loop)
+            self.spawn("desk-hourly", self._hourly_loop)
+            self.spawn("desk-resale", self._direction_loop)
+        else:
+            self.forecast_message = "Background research paused"
+            self.hourly = {"state": "paused", "message": "Background research paused"}
 
     def _chart_start(self):
         try:
@@ -74,8 +82,10 @@ class Runtime:
         with self.lock:
             if self.demo:
                 from .demo import chart
-                return chart(self.feed, tf, show_c_signals=show_c_signals,
-                             require_bias_alignment=require_bias_alignment)
+                value = chart(self.feed, tf, show_c_signals=show_c_signals,
+                              require_bias_alignment=require_bias_alignment)
+                value['strike_minute'] = self._demo_strike(value)
+                return value
             key = (tf, show_c_signals, require_bias_alignment)
             cached = self.chart_cache.get(key)
             if not force_refresh and cached and time.monotonic() - cached[0] < 1.5:
@@ -86,12 +96,63 @@ class Runtime:
             try:
                 value = self.chart_feed.snapshot(tf_seconds=tf, show_c_signals=show_c_signals,
                                                  require_bias_alignment=require_bias_alignment)
+                value['strike_minute'] = self._strike_status()
                 self.chart_cache[key] = (time.monotonic(), value)
                 return value
             except Exception:
                 LOG.exception("Chart refresh failed")
                 return {**(cached[1] if cached else {"bars": [], "market": {}}),
+                        "strike_minute": {'state':'waiting','message':'Waiting for a fresh chart update'},
                         "error": "The price feed is temporarily unavailable. Retrying automatically."}
+
+    def _strike_status(self):
+        value = dict(self.strike_minute)
+        now = time.time()
+        if value.get('state') == 'ready' and (now >= value.get('due_at', 0) or now >= value.get('close_time', 0)):
+            return {'state': 'waiting', 'message': 'Waiting for the next one-minute call',
+                    'feedback': value.get('feedback', {})}
+        return value
+
+    def _demo_strike(self, chart):
+        now = time.time()
+        return dict(state='ready', demo=True, ticker='DEMO-BTC15', strike=97400,
+                    p_up=.72, p_down=.28, side='UP', confidence=.72, created_at=now-10,
+                    due_at=now+50, close_time=self.feed.current_quote()['close_time'],
+                    legacy_p_yes=.683, feedback={'scored':0,'wins':0,'unobserved':0,'last':None},
+                    historical_test={}, target='Synthetic preview')
+
+    def _strike_loop(self):
+        reader = None
+        try:
+            from .strike import StrikeReader
+            from btc15.strike_minute import POINTER
+            if not (self.paths.source / POINTER).is_file():
+                self.strike_minute = {'state':'needs_model','message':'Train the one-minute strike model to enable this reading'}
+                return
+            reader = StrikeReader(self.paths.source, self.paths.state)
+            while not self.stop_event.is_set():
+                try:
+                    feed = self.chart_feed
+                    if feed is None:
+                        raise ValueError('Waiting for the chart price feed')
+                    with feed.lock:
+                        feed.refresh()
+                        buckets = dict(feed._merged_buckets())
+                    value = reader.read(self.quote(), buckets)
+                    self.strike_minute = value
+                except Exception as exc:
+                    self.strike_minute = {'state':'waiting', 'message':str(exc) if isinstance(exc,ValueError) else
+                                          'One-minute inputs are temporarily unavailable',
+                                          'feedback':reader.feedback.status(),
+                                          'historical_test':reader.bundle['test']}
+                    LOG.debug('One-minute strike inputs waiting',exc_info=True)
+                self.stop_event.wait(2)
+        except Exception:
+            self.strike_minute = {'state':'waiting','message':'One-minute model could not be loaded'}
+            LOG.exception('One-minute strike model unavailable')
+        finally:
+            if reader:
+                reader.close()
 
     def quote(self):
         return self.feed.current_quote() if self.feed else {"stale": True}
@@ -266,9 +327,25 @@ class Runtime:
         quote = self.quote()
         return dict(server_ts=time.time(), quote=quote, **self._portfolio(quote))
 
+    def models(self):
+        chart = self.chart(10, force_refresh=False)
+        with self.lock:
+            if self.live_model_reader is None:
+                from .live_models import LiveModelReader
+                self.live_model_reader = LiveModelReader(self.paths)
+            reader = self.live_model_reader
+            hourly = dict(self.hourly)
+            direction = dict(self.direction)
+            demo = self.demo
+        return reader.snapshot(chart, hourly, direction, demo=demo)
+
     def trade(self, action, body):
         if action not in ("buy", "sell"):
             raise ValueError("Unknown paper action")
+        if action == 'buy' and not self.demo:
+            from .paper_control import entries_paused
+            if entries_paused(self.paths.state):
+                raise ValueError('Paper trading has ended at the scheduled cutoff.')
         with self.trade_lock:
             quote = self.quote()
             now = time.time()
@@ -315,6 +392,7 @@ class Runtime:
         return dict(app="BTC Workspace", version="1.0.0", demo=self.demo,
             source=str(self.paths.source), state=str(self.paths.state), uptime_seconds=int(time.time()-self.started_at),
             models={"minute": (self.paths.source / "artifacts/minute_model.json").is_file(),
+                    "strike_minute": (self.paths.source / "artifacts/strike_minute/current.json").is_file(),
                     "hourly": (self.paths.source / "artifacts/btc1h/model_bundle.joblib").is_file(),
                     "resale": (self.paths.source / "artifacts/contract_direction_display.json").is_file()},
             forecast_message=self.forecast_message)

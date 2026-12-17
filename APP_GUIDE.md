@@ -43,7 +43,19 @@ An older frozen model can continue in research mode and is labeled in Workspace 
 
 Freshness is checked independently. Old, future-dated, expired, or mismatched minute forecasts are excluded from current probability cards. Hourly estimates older than 150 seconds are labeled delayed. Missing inputs remain explicit. Some feeds are optional or require the original configured collector and provider entitlement.
 
+## One-minute strike calls
+
+Live terminal includes a **BTC15 · 60-second call** panel using the retrained original multiscale features. UP is correct when Coinbase BTC-USD is at or above the active strike 60 seconds after the call. DOWN is correct when it is below. The call and its deadline stay fixed across chart refreshes. Missing endpoint observations remain unscored.
+
+The panel shows both probabilities, the original 15-minute settlement probability, historical accuracy alongside the current-side baseline, and the accumulated live score. Feedback is stored separately in `data/unified/strike-minute-feedback.sqlite3`. Model weights stay fixed while feedback accumulates.
+
+The Desktop **Start Bucko Tracker** launcher records these calls with frozen chart conditions. Open **terminal-tracker** in **Research library**, or its saved `data/reports/bucko-tracker/live.html` report in the original project, to compare individual Bucko indicators, pairs, triples, broader bundles and the original strict setup. It shows call retention and accuracy, controls for model confidence and strike distance, and freezes a small shortlist after a 24-hour discovery period for a separate 24-hour forward check. Full definitions and results are exported beside the report. Existing raw collectors remain paused.
+
+Use `run.bat --no-background-research` to run the chart and strike calls with the older minute/hourly research recording paused. Current chart inputs are held in memory. The source model and detailed experiment report are located under `artifacts/strike_minute/` in the original recordings workspace.
+
 ## Practice a paper trade
+
+For the fixed three-filter strategy, the Desktop **Start Combo Paper Test** launcher runs a separate 24-hour forward simulation. Open **combo-paper** in **Research library** to compare its $300 virtual account with a separate model-alone account. It buys one contract at the ask, targets a sale at the original call's +60-second deadline at the bid, and records reaction time, fees, skipped entries, missing/late exits and net P&L. Its ledger is `data/unified/combo-paper.sqlite3`; it does not use the manual paper balance below. The original project's `COMBO_PAPER_TEST.md` gives the complete rules and execution assumptions.
 
 The app creates a separate $300 simulated account. Choose YES or NO, enter a whole quantity, and select **Review paper trade**. Review the side, quote, fee, and total; confirm to record the simulated purchase. Use **Sell** on a position to review an exit at the current bid.
 

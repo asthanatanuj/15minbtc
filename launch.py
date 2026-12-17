@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--legacy", action="store_true")
     parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--no-background-research", action="store_true")
     args = parser.parse_args()
     interpreter = python_command()
     if not interpreter:
@@ -40,6 +41,8 @@ def main():
         command += ["-m", "btcdesk", "--port", str(args.port)]
         if args.demo:
             command.append("--demo")
+        if args.no_background_research:
+            command.append("--no-background-research")
     try:
         return subprocess.call(command, cwd=working)
     except KeyboardInterrupt:

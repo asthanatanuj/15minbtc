@@ -118,7 +118,7 @@ class WorkspaceHTTPTests(unittest.TestCase):
 
     def test_login_required_for_every_data_route_and_download(self):
         self.opener = build_opener(HTTPCookieProcessor(CookieJar()))
-        for path in ('/api/bootstrap', '/api/state', '/api/overview', '/api/paper',
+        for path in ('/api/bootstrap', '/api/state', '/api/overview', '/api/models', '/api/paper',
                      '/api/library', '/api/system', '/api/document?id=anything', '/api/paper/export'):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path)[0], 401)
@@ -128,6 +128,27 @@ class WorkspaceHTTPTests(unittest.TestCase):
             self.assertIn(b'Welcome back', html)
         self.assertEqual(self.request('/api/health')[0], 200)
         self.assertEqual(self.buy()[0], 401)
+
+    def test_models_route_and_page_assets(self):
+        _, html, _ = self.request('/', raw=True)
+        self.assertIn(b'id="page-models"', html)
+        self.assertIn(b'id="model-terminal"', html)
+        self.assertIn(b'id="model-list"', html)
+        _, js, _ = self.request('/app.js', raw=True)
+        self.assertIn(b'model-card', js)
+        self.assertIn(b'barPct', js)
+        _, css, _ = self.request('/app.css', raw=True)
+        self.assertIn(b'.model-card.ready.down', css)
+        status, data, _ = self.request('/api/models')
+        self.assertEqual(status, 200)
+        self.assertTrue(data['demo'])
+        self.assertEqual(data['ticker'], 'DEMO-BTC15')
+        by_key = {m['key']: m for m in data['models']}
+        for key in ('strike60', 'original', 'nov27', 'retrained', 'settlement',
+                    'candles', 'trend_control', 'trend_raw', 'trend', 'market', 'hourly'):
+            self.assertEqual(by_key[key]['state'], 'ready', key)
+        self.assertEqual(by_key['candles']['side'], 'DOWN')
+        self.assertAlmostEqual(by_key['candles']['confidence'], 1 - by_key['candles']['p_yes'])
 
     def test_logout_revokes_session_and_replay(self):
         jar = next(handler.cookiejar for handler in self.opener.handlers if hasattr(handler, 'cookiejar'))
@@ -253,6 +274,7 @@ class WorkspaceHTTPTests(unittest.TestCase):
                                                  require_bias_alignment=bool(bias), now_ts=base+990)
             status, result, _ = self.request(f"/api/state?tf=10&show_c={show_c}&bias={bias}")
             self.assertEqual(status, 200)
+            self.assertIn('state', result.pop('strike_minute'))
             self.assertEqual(result, expected)
             if show_c and not bias:
                 self.assertTrue(any(s["grade"] == "C" and s["fresh_zone_blocked"] for s in result["signals"]))
@@ -386,6 +408,87 @@ class HourlyIntegrationTests(unittest.TestCase):
             vector = build_live_btc_vector({}, cutoff=cutoff, strike=60000, remaining_min=45,
                                           cb_bars=bars, live_store=store, research_db=None)
             self.assertEqual(vector[BTC_FEATURE_NAMES.index("us_market_open")], expected)
+
+
+class LiveModelReaderTests(unittest.TestCase):
+    def test_waiting_and_corrupt_database_fall_back_without_crashing(self):
+        from btcdesk.live_models import LiveModelReader
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "source"
+            state = base / "state"
+            source.mkdir(); state.mkdir()
+            reader = LiveModelReader(Paths(ROOT, source, state))
+            chart = {"market": {"ticker": "KXBTC15M-TEST", "strike": 98000, "close_time": 2000,
+                                "yes_bid": .54, "yes_ask": .58, "no_bid": .42, "no_ask": .46, "quote_at": 1500}}
+            snap = reader.snapshot(chart, {"state": "waiting", "message": "Loading"}, {"state": "waiting", "message": "Loading"}, now=1500)
+            by_key = {m["key"]: m for m in snap["models"]}
+            for key in ("strike60", "original", "nov27", "retrained", "settlement",
+                        "candles", "trend_control", "trend_raw", "trend"):
+                self.assertEqual(by_key[key]["state"], "waiting", key)
+            self.assertEqual(by_key["market"]["state"], "ready")
+            self.assertAlmostEqual(by_key["market"]["p_yes"], .56)
+
+            (state / "bucko-tracker.sqlite3").write_text("not a sqlite file")
+            corrupt = reader.snapshot(chart, {}, {}, now=1500)
+            self.assertEqual(len(corrupt["models"]), len(snap["models"]))
+
+    def test_live_models_read_sqlite_studies_and_side_polarity(self):
+        from btc15.features import FEATURE_NAMES
+        from btcdesk.live_models import LiveModelReader
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "source"
+            state = base / "state"
+            source.mkdir(); state.mkdir()
+            now = 1600.0
+            case_ts = 1500.0
+            ticker = "KXBTC15M-LIVE"
+            db = sqlite3.connect(state / "bucko-tracker.sqlite3")
+            db.execute("""CREATE TABLE cases (id INTEGER PRIMARY KEY, ticker TEXT, model_id TEXT,
+                created_at REAL, p_up REAL, snapshot_json TEXT, flags_json TEXT, context_ok INTEGER, bucko_ok INTEGER)""")
+            snap_json = json.dumps({"market": {"yes_bid": .58, "yes_ask": .62, "no_bid": .38, "no_ask": .42, "close_time": 2100}})
+            flags_json = json.dumps({"timeframe_alignment": True, "bias_15m": True, "fresh_zone_clear": True})
+            db.execute("INSERT INTO cases VALUES (1,?,?,?,?,?,?,1,0)", (ticker, "strike-m1", case_ts, .71, snap_json, flags_json))
+            db.commit(); db.close()
+
+            fdb = sqlite3.connect(state / "strike-minute-feedback.sqlite3")
+            fdb.execute("CREATE TABLE calls (ticker TEXT, model_id TEXT, created_at REAL, feature_json TEXT)")
+            fdb.execute("INSERT INTO calls VALUES (?,?,?,?)", (ticker, "strike-m1", case_ts, json.dumps([0.1] * len(FEATURE_NAMES))))
+            fdb.commit(); fdb.close()
+
+            cdb = sqlite3.connect(state / "candle-paper.sqlite3")
+            cdb.execute("CREATE TABLE signals (source_id INTEGER, snapshot_json TEXT)")
+            cdb.execute("INSERT INTO signals VALUES (1,?)", (json.dumps({"candle_study": {"captured_at": 1502, "probabilities": {"settlement": .61, "candles": .33}}}),))
+            cdb.commit(); cdb.close()
+
+            tdb = sqlite3.connect(state / "trend-paper.sqlite3")
+            tdb.execute("CREATE TABLE frozen_cases (source_id INTEGER, payload_json TEXT)")
+            payload = {"snapshot_json": json.dumps({"trend_study": {"captured_at": 1503, "control_yes": .55, "estimates": {"raw_yes": .42, "calibrated_yes": .66}}})}
+            tdb.execute("INSERT INTO frozen_cases VALUES (1,?)", (json.dumps(payload),))
+            tdb.commit(); tdb.close()
+
+            reader = LiveModelReader(Paths(ROOT, source, state))
+            reader.deployed = {"model_id": "orig-m1"}
+            reader.retrained = {"id": "ret-m1", "frozen_at": 1000}
+            chart = {"market": {"ticker": ticker, "strike": 99000, "close_time": 2100}}
+            with patch("btcdesk.live_models.deployed_prediction", return_value=0.68), \
+                 patch("btcdesk.live_models.pricing_prediction", return_value=([0.62], [0.69])):
+                snap = reader.snapshot(
+                    chart,
+                    {"state": "ready", "p_btc_up_to_close": .63, "regime": "trend", "created_at": 1510},
+                    {"state": "ready", "decision_at": 1520, "outcomes": [{"side": "no", "horizon": 120, "direction": "DOWN", "probability": .67, "current_bid": .41, "predicted_bid": .45}]},
+                    now=now,
+                )
+            by_key = {m["key"]: m for m in snap["models"]}
+            self.assertEqual(snap["filters"], {"three_filter": True, "context": True, "full_bucko": False})
+            self.assertEqual(by_key["original"]["side"], "UP")
+            self.assertAlmostEqual(by_key["candles"]["confidence"], .67)
+            self.assertEqual(by_key["candles"]["side"], "DOWN")
+            self.assertEqual(by_key["trend_raw"]["side"], "DOWN")
+            self.assertEqual(by_key["trend"]["side"], "UP")
+            self.assertEqual(by_key["retrained"]["model_id"], "ret-m1")
+            self.assertEqual(by_key["resale_no_120"]["side"], "DOWN")
 
 
 if __name__ == "__main__":

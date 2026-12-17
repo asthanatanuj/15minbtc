@@ -27,10 +27,10 @@ const signedMoney = v => Number.isFinite(v) ? `${v>0?'+':''}${money(v)}` : '—'
 const signedCents = v => Number.isFinite(v) ? `${v>0?'+':''}${v.toFixed(1)}¢` : '—';
 const clock = t => Number.isFinite(t) && t>0 ? new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '—';
 const age = seconds => !Number.isFinite(seconds) ? 'Waiting' : seconds<0 ? 'Clock mismatch' : seconds<60 ? `${Math.floor(seconds)}s ago` : seconds<3600 ? `${Math.floor(seconds/60)}m ago` : `${Math.floor(seconds/3600)}h ago`;
-const names = {overview:'Overview',chart:'Live terminal',hourly:'One-hour outlook',paper:'Paper portfolio',research:'Research library',help:'System & help'};
+const names = {overview:'Overview',models:'Live & models',chart:'Live terminal',hourly:'One-hour outlook',paper:'Paper portfolio',research:'Research library',help:'System & help'};
 const regimeName = value => !value?'Waiting':String(value).toUpperCase().includes('QUIET')?'Quiet':String(value).toUpperCase().includes('TREND')?'Trending':String(value).toUpperCase().includes('RANGE')?'Range-bound':String(value).replaceAll('_',' ');
 let storage = {get(k,f) { try {return localStorage.getItem(k) ?? f;} catch {return f;} },set(k,v) {try {localStorage.setItem(k,String(v));} catch {}}};
-const state = {page:'overview',tf:Number(storage.get('btc.tf','10')),token:null,overview:null,paper:null,library:[],system:null,
+const state = {page:'overview',tf:Number(storage.get('btc.tf','10')),token:null,overview:null,models:null,paper:null,library:[],system:null,
   offline:false,stopped:false,lastSuccess:0,serverOffset:0,documentRequest:0,busy:false,action:null};
 if (![5,10,15].includes(state.tf)) state.tf=10;
 function text(id,value) { const node=$(id); if(node) node.textContent=value; }
@@ -57,6 +57,7 @@ function switchPage() {
   text('breadcrumb',names[state.page]); document.title=`${names[state.page]} · BTC Workspace`;
   if(state.page==='research') loadLibrary();
   if(state.page==='paper') loadPaper();
+  if(state.page==='models') loadModels();
   if(state.page==='help') loadSystem();
   if(state.overview) renderOverview(state.overview);
   requestAnimationFrame(drawCharts);
@@ -70,13 +71,13 @@ function applyTheme(theme) {
   drawCharts();
 }
 function syncTerminalTheme() {
-  $('live-terminal')?.contentWindow?.postMessage({type:'btc-workspace-theme',
+  for(const id of ['live-terminal','model-terminal']) $(id)?.contentWindow?.postMessage({type:'btc-workspace-theme',
     theme:document.body.classList.contains('dark')?'dark':'light'},location.origin);
 }
-$('live-terminal').addEventListener('load',syncTerminalTheme);
+for(const id of ['live-terminal','model-terminal']) $(id)?.addEventListener('load',syncTerminalTheme);
 window.addEventListener('message',event=>{
-  const frame=$('live-terminal');
-  if(event.source!==frame.contentWindow||event.origin!==location.origin||event.data?.type!=='btc-terminal-size')return;
+  const frame=['live-terminal','model-terminal'].map($).find(item=>item&&event.source===item.contentWindow);
+  if(!frame||event.origin!==location.origin||event.data?.type!=='btc-terminal-size')return;
   if(event.data.stacked&&Number.isFinite(event.data.height))frame.style.height=`${Math.max(600,Math.min(12000,event.data.height))}px`;
   else frame.style.height='';
 });
@@ -161,6 +162,48 @@ function renderOverview(data) {
   if(state.page==='help')renderFeeds(data.feeds||[]);
   if(state.page==='paper')renderTradeEstimate();
   updateCountdown();drawCharts();
+}
+
+let modelsPending=false;
+async function loadModels() {
+  if(modelsPending||!state.token||state.stopped||document.hidden)return;
+  modelsPending=true;
+  try {
+    const data=await api('/api/models');
+    state.models=data;
+    renderModels(data);
+  } catch(error) {
+    if(state.page==='models')setHTML('model-list',`<div class="empty-small">${escapeHTML(error.message)}</div>`);
+  } finally {modelsPending=false;}
+}
+function modelFilter(id,label,value) {
+  const node=$(id);if(!node)return;
+  node.textContent=`${label} ${value?'✓':'✕'}`;
+  node.className=`model-filter ${value?'pass':'fail'}`;
+}
+function renderModels(data) {
+  const items=data.models||[];
+  text('models-contract',data.ticker||'Waiting for the next BTC15 market');
+  text('models-strike',Number.isFinite(data.strike)?money(data.strike,2):'—');
+  text('models-call-time',clock(data.source_call_at));
+  text('models-freshness',data.source_call_at?`Call ${age(Math.max(0,now()-data.source_call_at))}`:'Waiting for a call');
+  text('model-count',String(items.length));
+  modelFilter('models-three-filter','3-filter combo',data.filters?.three_filter);
+  modelFilter('models-context','Context',data.filters?.context);
+  modelFilter('models-bucko','Full Bucko',data.filters?.full_bucko);
+  const groups=new Map();
+  for(const item of items){const key=item.group||'Other';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item);}
+  const cards=[...groups].map(([group,models])=>`<section class="model-group"><h3>${escapeHTML(group)}</h3>${models.map(item=>{
+    const ready=item.state==='ready';
+    const sideClass=ready&&item.side==='DOWN'?' down':ready&&item.side==='UP'?' up':'';
+    const barPct=Math.max(0,Math.min(100,((Number.isFinite(item.confidence)?item.confidence:item.p_yes)??0)*100));
+    const stamp=Number.isFinite(item.as_of)?clock(item.as_of):'—';
+    const id=item.model_id?String(item.model_id).slice(0,12):'—';
+    return `<article class="model-card ${ready?'ready':'waiting'}${sideClass}"><div class="model-card-top"><div><h4>${escapeHTML(item.label)}</h4><span>${escapeHTML(item.target)}</span></div><strong class="${item.side==='UP'?'green':item.side==='DOWN'?'red':''}">${ready?escapeHTML(item.side):'WAIT'}</strong></div>
+      ${ready?`<div class="model-reading"><b>${percent(item.confidence)}</b><span>confidence</span></div><div class="model-probability-bar"><span style="width:${barPct}%"></span></div>${Number.isFinite(item.p_yes)?`<div class="model-split"><span>UP / YES <b>${percent(item.p_yes)}</b></span><span>DOWN / NO <b>${percent(item.p_no)}</b></span></div>`:''}`:`<p class="model-wait">${escapeHTML(item.detail||'Waiting for inputs')}</p>`}
+      ${ready&&item.detail?`<p class="model-detail">${escapeHTML(item.detail)}</p>`:''}<div class="model-meta"><span>${escapeHTML(id)}</span><span>${escapeHTML(stamp)}</span></div></article>`;
+  }).join('')}</section>`).join('');
+  setHTML('model-list',cards||'<div class="empty-small">No models are available.</div>');
 }
 function updateCountdown() {
   const q=state.overview?.quote||{}; const remaining=q.close_time-now();
@@ -362,12 +405,12 @@ for(const id of ['overview-chart']){
   canvas.addEventListener('pointerleave',clear);canvas.addEventListener('blur',clear);
   canvas.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Escape'].includes(event.key))return;event.preventDefault();const cs=chartState.get(id);if(!cs)return;if(event.key==='Escape'){clear();return;}cs.hover=Math.max(0,Math.min(cs.bars.length-1,(cs.hover??cs.bars.length-1)+(event.key==='ArrowLeft'?-1:1)));drawChart(canvas);});
 }
-window.addEventListener('resize',drawCharts);document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollOverview();if(state.page==='paper')loadPaper();}});
+window.addEventListener('resize',drawCharts);document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollOverview();if(state.page==='paper')loadPaper();if(state.page==='models')loadModels();}});
 async function init(){
   switchPage();
-  try{const data=await api('/api/bootstrap');state.token=data.token;state.system=data;$('demo-banner').hidden=!data.demo;await pollOverview();if(state.page==='paper')await loadPaper();}
+  try{const data=await api('/api/bootstrap');state.token=data.token;state.system=data;$('demo-banner').hidden=!data.demo;await pollOverview();if(state.page==='paper')await loadPaper();if(state.page==='models')await loadModels();}
   catch(error){setOffline();setTimeout(init,3000);return;}
-  setInterval(()=>{if(!document.hidden){pollOverview();if(state.page==='paper')loadPaper();}},2000);
+  setInterval(()=>{if(!document.hidden){pollOverview();if(state.page==='paper')loadPaper();if(state.page==='models')loadModels();}},2000);
   setInterval(()=>{if(state.stopped)return;updateCountdown();if(state.page==='paper')renderTradeEstimate();if(state.lastSuccess&&Date.now()-state.lastSuccess>8000&&!state.offline)setOffline();},500);
 }
 init();

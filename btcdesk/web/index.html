@@ -16,6 +16,7 @@
   <div class="nav-label">WORKSPACE</div>
   <nav>
     <a href="#overview" data-page="overview" class="active"><i data-icon="grid"></i>Overview</a>
+    <a href="#models" data-page="models"><i data-icon="layers"></i>Live &amp; models<span class="nav-dot"></span></a>
     <a href="#chart" data-page="chart"><i data-icon="chart"></i>Live terminal<span class="nav-dot"></span></a>
     <a href="#hourly" data-page="hourly"><i data-icon="clock"></i>One-hour outlook</a>
     <a href="#paper" data-page="paper"><i data-icon="wallet"></i>Paper portfolio</a>
@@ -56,6 +57,15 @@
         <article class="panel"><div class="panel-heading"><h2>Workspace pulse</h2><a class="text-link" href="#help">View all <span>→</span></a></div><div id="pulse" class="pulse-list"><div class="empty-small">Connecting to your workspace…</div></div><div class="quiet-note"><i data-icon="shield"></i><span>Research mode · All trading here is simulated.</span></div></article>
       </div>
       <footer class="page-footer"><span>BTC Workspace <span class="separator">·</span> A place for informed research.</span><span id="updated-at">Waiting for data</span></footer>
+    </section>
+
+    <section class="page models-page" id="page-models" aria-labelledby="models-title" hidden>
+      <div class="page-heading"><div><div class="eyebrow">ONE MARKET · EVERY READING</div><h1 id="models-title">Live &amp; models<span class="green">.</span></h1><p>The complete chart beside every current model prediction, labeled by target and horizon.</p></div><span class="pill neutral" id="models-freshness">Connecting</span></div>
+      <div class="models-contract panel"><div><span>Active contract</span><strong id="models-contract">Waiting for the next BTC15 market</strong></div><div><span>Strike</span><strong id="models-strike">—</strong></div><div><span>Call captured</span><strong id="models-call-time">—</strong></div><div class="models-filter-row"><span id="models-three-filter" class="model-filter">3-filter combo —</span><span id="models-context" class="model-filter">Context —</span><span id="models-bucko" class="model-filter">Full Bucko —</span></div></div>
+      <div class="live-model-layout">
+        <article class="model-chart-column"><div class="terminal-frame-wrap model-terminal-wrap"><iframe id="model-terminal" title="Live chart for all model predictions" src="/terminal" allow="" referrerpolicy="same-origin"></iframe></div></article>
+        <aside class="model-rail" aria-label="Current model predictions"><div class="model-rail-heading"><div><div class="eyebrow">CURRENT PREDICTIONS</div><h2>Every model</h2></div><span class="model-count" id="model-count">0</span></div><div id="model-list" class="model-list"><div class="empty-small">Waiting for a saved model call on the active contract…</div></div></aside>
+      </div>
     </section>
 
     <section class="page terminal-page" id="page-chart" aria-labelledby="terminal-title" hidden>
